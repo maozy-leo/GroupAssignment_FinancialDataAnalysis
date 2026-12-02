@@ -155,7 +155,85 @@ class ResearchService:
 
     def universe(self) -> list[dict]:
         """Return stock codes and display names for market selection."""
-        return self.market.universe()
+        stocks = {row["symbol"]: row["name"] for row in self.market.universe()}
+        path = self.directory / "warehouse" / "universe.json"
+        if path.is_file():
+            manifest = json.loads(path.read_text(encoding="utf-8"))
+            stocks.update({row["symbol"]: row["name"] for row in manifest["listings"]})
+        return [{"symbol": code, "name": name} for code, name in sorted(stocks.items())]
+
+    def warehouse_status(self) -> dict:
+        """Return committed full-market ingestion progress for this workspace."""
+        from .warehouse import MarketWarehouse
+
+        folder = self.directory / "warehouse"
+        if not (folder / "market.duckdb").is_file():
+            return {
+                "total": 0,
+                "complete": 0,
+                "failed": 0,
+                "pending": 0,
+                "bars": 0,
+                "factor_rows": 0,
+                "database_bytes": 0,
+                "start": None,
+                "end": None,
+                "errors": {},
+            }
+        return MarketWarehouse(folder).status()
+
+    def warehouse_subset(
+        self,
+        symbols: list[str],
+        start: str,
+        end: str,
+    ) -> str:
+        """Publish a research snapshot backed by committed warehouse partitions.
+
+        Args:
+            symbols: Unique Shanghai and Shenzhen stock codes.
+            start: First requested calendar date, inclusive.
+            end: Last requested calendar date, inclusive.
+
+        Returns:
+            Price snapshot ID. Factor requests reuse the same partition provenance.
+        """
+        from .warehouse import MarketWarehouse
+
+        folder = self.directory / "warehouse"
+        if not (folder / "market.duckdb").is_file():
+            raise ValueError("本地全市场仓库尚未初始化。")
+        return MarketWarehouse(folder).publish_subset(
+            self.market,
+            symbols,
+            start,
+            end,
+        )
+
+    def research_snapshot(
+        self,
+        symbols: list[str],
+        start: str,
+        end: str,
+    ) -> str:
+        """Resolve research inputs using completed local histories or a live source.
+
+        Args:
+            symbols: Requested Shanghai and Shenzhen stock codes.
+            start: Lower bound, including the research warm-up period.
+            end: Upper bound of the observations.
+
+        Returns:
+            An immutable market snapshot ID for the research graph.
+        """
+        from .warehouse import MarketWarehouse
+
+        folder = self.directory / "warehouse"
+        if (folder / "market.duckdb").is_file() and MarketWarehouse(folder).covers(
+            symbols, start, end
+        ):
+            return self.warehouse_subset(symbols, start, end)
+        return self.refresh(symbols, start, end)
 
     def snapshots(self) -> list[dict]:
         """Return independently fetched vintages, most recent first."""

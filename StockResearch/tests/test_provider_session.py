@@ -1,13 +1,19 @@
 """Verify that an expired provider session is reconnected once without publishing partial data."""
 
 import json
+import os
+import subprocess
+import sys
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
+from threading import Event
 from unittest.mock import patch
 
 from StockResearch.market import MarketError, StockMarket
+from StockResearch import provider_session
 from StockResearch.provider_session import ProviderError, fetch_baostock
 
 
@@ -22,6 +28,66 @@ def failed(reason: str) -> CompletedProcess[str]:
 
 
 class ProviderSessionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = self.enterContext(TemporaryDirectory())
+        self.lock_path = Path(directory) / "provider.lock"
+        self.enterContext(patch.object(provider_session, "_LOCK_PATH", self.lock_path))
+
+    def test_queue_wait_does_not_use_network_budget(self) -> None:
+        script = (
+            "from pathlib import Path; import sys; "
+            "from StockResearch import provider_session as session; "
+            "session._LOCK_PATH=Path(sys.argv[1]); "
+            "guard=session.provider_session_lock(); guard.__enter__(); "
+            "print('locked',flush=True); input(); guard.__exit__(None,None,None)"
+        )
+        holder = subprocess.Popen(
+            [sys.executable, "-c", script, str(self.lock_path)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        with holder, ThreadPoolExecutor(max_workers=1) as worker:
+            self.assertEqual(holder.stdout.readline().strip(), "locked")
+            invoked = Event()
+
+            def complete(*args: object, **kwargs: object) -> CompletedProcess:
+                invoked.set()
+                return CompletedProcess([], 0, stdout="{}")
+
+            with patch.object(provider_session.subprocess, "run", side_effect=complete):
+                pending = worker.submit(
+                    fetch_baostock,
+                    "baostock_feed",
+                    {},
+                    0.05,
+                )
+                try:
+                    self.assertFalse(invoked.wait(timeout=0.15))
+                finally:
+                    holder.communicate("\n", timeout=5)
+                self.assertEqual(pending.result(timeout=2), {})
+
+    def test_worker_reuses_parent_lock_without_deadlock(self) -> None:
+        script = (
+            "from pathlib import Path; import sys; "
+            "from StockResearch import provider_session as session; "
+            "session._LOCK_PATH=Path(sys.argv[1]); "
+            "guard=session.provider_session_lock(); "
+            "print(guard.__enter__()); guard.__exit__(None,None,None)"
+        )
+        with provider_session.provider_session_lock() as descriptor:
+            result = subprocess.run(
+                [sys.executable, "-c", script, str(self.lock_path)],
+                pass_fds=(descriptor,),
+                env={**os.environ, provider_session._LOCK_FD_ENV: str(descriptor)},
+                check=True,
+                timeout=5,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(int(result.stdout), descriptor)
+
     def test_reconnect_restarts_whole_request_for_each_worker(self) -> None:
         request = {"symbols": ["600036.SH"], "start": "2025-01-02", "end": "2025-03-31"}
         success = CompletedProcess(args=[], returncode=0, stdout=json.dumps({"rows": []}))
@@ -43,6 +109,8 @@ class ProviderSessionTests(unittest.TestCase):
             ("会话已失效", 2),
             ("10000001 日期参数格式错误", 1),
             ("用户密码错误", 1),
+            ("10001011 黑名单用户", 1),
+            ("10001005 登录数达到上限，用户未登录", 1),
         ):
             with (
                 self.subTest(error=error),

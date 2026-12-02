@@ -11,6 +11,7 @@ import baostock as bs
 import pandas as pd
 
 from .baostock_feed import FeedError, _date_chunks, _rows
+from .provider_session import provider_session_lock
 
 
 def _stock_fields(
@@ -52,6 +53,7 @@ def _stock_fields(
     return frame.assign(symbol=symbol)
 
 
+@provider_session_lock()
 def fetch(request: dict) -> dict:
     """Fetch all requested remote fields in one isolated provider login.
 

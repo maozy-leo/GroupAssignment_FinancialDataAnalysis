@@ -35,6 +35,24 @@ python -m StockResearch.app --port 8050
 
 默认行情库为 `StockResearch/runtime/market.duckdb`，因子库为同目录下的 `factors.duckdb`；会话、方案与实验清单保存在 `experiments.sqlite3`，每次实验的完整结果在 `experiments/<run_id>/results.duckdb`。可用 `STOCK_RESEARCH_HOME` 改变存储目录。
 
+## 沪深全市场日线仓库
+
+独立仓库位于 `StockResearch/runtime/warehouse/market.duckdb`。股票清单覆盖区间内曾上市的沪深普通 A 股，包含新股与已退市证券，按代码实际生效日期与交易日历确定应有行数。清单范围见同目录的 `universe.json`。每个股票交易日对应一条 `bars` 行情和一条 `daily_factors` 宽表记录。24 个因子包括 5 项 BaoStock 观测、16 项 Qlib 特征和 3 项技术指标。停牌、缺失、指标无定义及预热期使用 SQL `NULL`。[因子定义与单位](FACTORS.md)
+
+从项目根目录运行。首次建立仓库时先生成指定日期范围的清单并初始化。已有仓库断点续传时直接运行 `sync`。仓库保存原始成交价格，并用 BaoStock 公布的复权事件计算前复权 OHLC。缺少先行事件的日期区间直接获取供应商前复权日线。
+
+```bash
+python -m StockResearch.universe --start 2020-01-01 --end 2026-12-02 --output StockResearch/runtime/warehouse/universe.json
+python -m StockResearch.warehouse_access init
+python -m StockResearch.warehouse_access sync
+python -m StockResearch.warehouse_access status
+python -m StockResearch.warehouse_access audit --require-complete
+```
+
+`sync` 默认单工作线程，所有本地 BaoStock 请求共用一把跨进程连接锁。每批行情、因子与完成标记同时提交，重启后跳过已完成的股票并重试失败标的。`status` 可在下载期间查询已入库行数和失败原因。`audit --require-complete` 核对清单、各股预期交易日、两表唯一键与因子有效值，未通过时返回非零退出码。加 `--per-symbol` 可查看逐股明细。
+
+服务运行后，`GET /api/v1/warehouse/status` 返回进度。`POST /api/v1/warehouse/snapshots` 接受 `{"symbols":["600036.SH"],"start":"2024-01-01","end":"2024-12-31"}` 并返回研究快照 ID。通过该快照读取因子可沿用仓库全历史的预热结果。Python 研究脚本也可调用 `MarketWarehouse.read(symbols, start, end, table="bars")` 或指定 `table="daily_factors"` 仅读取选定区间。[仓库接口](warehouse.py)
+
 ## 命令行示例
 
 ```bash

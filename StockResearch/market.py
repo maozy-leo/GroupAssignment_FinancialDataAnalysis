@@ -88,7 +88,7 @@ def _normalized_symbols(symbols: list[str]) -> list[str]:
     codes = []
     for item in symbols:
         symbol = str(item).strip().upper()
-        if not re.fullmatch(r"(?:60\d{4}|688\d{3})\.SH|(?:00[0-3]\d{3}|30[01]\d{3})\.SZ", symbol):
+        if not re.fullmatch(r"(?:60\d{4}|688\d{3})\.SH|(?:00[0-3]\d{3}|30[012]\d{3})\.SZ", symbol):
             raise MarketError(f"{symbol} 不符合沪深 A 股普通股票代码，例如 600036.SH。")
         codes.append(symbol)
     if len(set(codes)) != len(codes):
@@ -409,12 +409,16 @@ class StockMarket:
             DatetimeIndex. Pre-listing cells remain null and real halt bars retain
             the provider's reference close; execution should consult tradable.
         """
-        frame = self.bars(snapshot_id)
-        panel = frame.pivot(index="date", columns="symbol", values="adj_close")
         with self._connection() as connection:
+            frame = connection.execute(
+                "SELECT date,symbol,adj_close FROM bars WHERE snapshot_id=?", [snapshot_id]
+            ).df()
+            if frame.empty:
+                raise MarketError(f"股票快照 {snapshot_id!r} 不存在或没有行情。")
             sessions = connection.execute(
                 "SELECT date FROM sessions WHERE snapshot_id=? ORDER BY date", [snapshot_id]
             ).df()
+        panel = frame.pivot(index="date", columns="symbol", values="adj_close")
         panel = panel.reindex(pd.DatetimeIndex(sessions["date"], name="date")).sort_index(axis=1)
         panel.columns.name = None
         return panel

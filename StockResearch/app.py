@@ -128,10 +128,12 @@ def create_app(service: ResearchService | None = None) -> Dash:
                         ],
                         className="heading",
                     ),
+                    dcc.Interval(id="warehouse-timer", interval=30_000),
+                    html.Div(id="warehouse-summary"),
                     market[1],
                     studio.factors(service),
                     html.Details(
-                        [html.Summary("获取新的股票行情"), market[0]],
+                        [html.Summary("选择股票与日期"), market[0]],
                         open=not bool(snaps),
                         className="catalog",
                     ),
@@ -287,14 +289,17 @@ def create_app(service: ResearchService | None = None) -> Dash:
             if action == "holdout":
                 child = service.holdout(run_id, fields["holdout-start"], fields["holdout-end"])
                 return studio.href("/results", run=child), no_update, "样本外检验已完成。"
-            if action == "refresh":
+            if action in {"refresh", "warehouse-snapshot"}:
                 custom = re.split(r"[\s,，;；]+", (fields.get("custom") or "").strip())
                 symbols = list(
                     dict.fromkeys(
                         [*(fields.get("symbols") or []), *[s.upper() for s in custom if s]]
                     )
                 )
-                key = service.refresh(symbols, fields["fetch-start"], fields["fetch-end"])
+                acquire = (
+                    service.warehouse_subset if action == "warehouse-snapshot" else service.refresh
+                )
+                key = acquire(symbols, fields["fetch-start"], fields["fetch-end"])
                 return (
                     studio.href("/data", snapshot=key),
                     int(revision or 0) + 1,
@@ -320,6 +325,25 @@ def create_app(service: ResearchService | None = None) -> Dash:
                 no_update,
                 html.Span(str(error), className="problem"),
             )
+
+    @app.callback(Output("warehouse-summary", "children"), Input("warehouse-timer", "n_intervals"))
+    def warehouse_summary(_tick: int) -> html.Div:
+        """Show durable progress and disk usage while the independent writer runs."""
+        status = service.warehouse_status()
+        if not status["total"]:
+            return html.Div()
+        return views.card(
+            f"沪深 A 股日频仓库 · {status['start']} 至 {status['end']}",
+            views.metrics(
+                [
+                    ("已入库股票", f"{status['complete']:,} / {status['total']:,}"),
+                    ("日线记录", f"{status['bars']:,}"),
+                    ("24 因子宽表行数", f"{status['factor_rows']:,}"),
+                    ("待重试股票", f"{status['failed']:,}"),
+                    ("数据库文件", f"{status['database_bytes'] / 1e9:.2f} GB"),
+                ]
+            ),
+        )
 
     @app.callback(Output("factor-choices", "children"), Input("factor-provider", "value"))
     def factor_choices(provider: str) -> Any:

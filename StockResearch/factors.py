@@ -118,6 +118,16 @@ class FactorStore:
         if len(keys) != len(factor_keys):
             raise ValueError("factor_keys 中的因子代码应唯一。")
         manifest = self.market.describe(market_snapshot_id)
+        warehouse_directory = self.market.database.parent / "warehouse"
+        if (warehouse_directory / "market.duckdb").is_file():
+            from .warehouse import MarketWarehouse
+
+            export = MarketWarehouse(warehouse_directory).read_export_factors(
+                market_snapshot_id, keys, manifest
+            )
+            if export is not None:
+                values, provenance = export
+                return self._publish(manifest, values, warehouse_source=provenance)
         bars = self.market.bars(market_snapshot_id)
         bars["date"] = pd.to_datetime(bars["date"]).astype("datetime64[ns]")
         bars = bars.set_index(["date", "symbol"]).sort_index()
@@ -138,7 +148,12 @@ class FactorStore:
             raise ValueError(f"因子在该股票池与时间范围内没有有效观测：{', '.join(empty)}。")
         return self._publish(manifest, values)
 
-    def _publish(self, market: dict[str, Any], values: pd.DataFrame) -> str:
+    def _publish(
+        self,
+        market: dict[str, Any],
+        values: pd.DataFrame,
+        warehouse_source: dict | None = None,
+    ) -> str:
         """Fingerprint provenance and normalized observations before publishing in one transaction."""
         keys = list(values)
         providers = {key.split(".")[0] for key in keys}
@@ -160,6 +175,8 @@ class FactorStore:
             "availability": "日线收盘后使用；保留下载日可见的历史值。",
             "missing_policy": "缺失、停牌、未预热和无定义的值留空。",
         }
+        if warehouse_source is not None:
+            lineage["warehouse"] = warehouse_source
         digest = hashlib.sha256(json.dumps(lineage, ensure_ascii=False, sort_keys=True).encode())
         digest.update(
             values.to_csv(na_rep="NULL", float_format="%.17g", lineterminator="\n").encode()

@@ -11,6 +11,8 @@ from dash import dcc, html
 
 from . import visuals
 
+from .market import DEFAULT_SYMBOLS
+
 if TYPE_CHECKING:
     from .service import ResearchService
 
@@ -328,7 +330,7 @@ def data_page(service: ResearchService, snaps: list[dict], selected: str | None)
                         dcc.Dropdown(
                             id=fid("symbols"),
                             options=options,
-                            value=[o["value"] for o in options[:8]],
+                            value=list(DEFAULT_SYMBOLS),
                             multi=True,
                         ),
                     ),
@@ -355,7 +357,8 @@ def data_page(service: ResearchService, snaps: list[dict], selected: str | None)
                             value=pd.Timestamp.now(tz="Asia/Shanghai").date().isoformat(),
                         ),
                     ),
-                    button("获取行情并创建快照", "refresh"),
+                    button("从本地仓库创建快照", "warehouse-snapshot"),
+                    button("从 BaoStock 获取行情", "refresh"),
                 ],
                 className="refresh-row",
             ),

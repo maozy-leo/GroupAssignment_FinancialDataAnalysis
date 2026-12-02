@@ -120,6 +120,15 @@ def register_api(server: Flask, service: ResearchService) -> None:
     def snapshots() -> Response:
         return jsonify(service.snapshots())
 
+    @api.get("/warehouse/status")
+    def warehouse_status() -> Response:
+        return jsonify(service.warehouse_status())
+
+    @api.post("/warehouse/snapshots")
+    def warehouse_subset() -> tuple[Response, int]:
+        body = _payload({"symbols": list, "start": str, "end": str})
+        return jsonify({"snapshot_id": service.warehouse_subset(**body)}), 201
+
     @api.get("/snapshots/<snapshot_id>")
     def snapshot(snapshot_id: str) -> Response:
         return jsonify(service.snapshot(snapshot_id))

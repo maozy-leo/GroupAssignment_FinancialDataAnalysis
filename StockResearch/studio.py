@@ -510,7 +510,7 @@ class ResearchStudio:
                 return state
             scope = state.get("market_request")
             if not state["snapshot_id"] and scope:
-                state["snapshot_id"] = self.service.refresh(
+                state["snapshot_id"] = self.service.research_snapshot(
                     scope["symbols"], scope["warmup_start"], scope["end"]
                 )
                 published = self.service.snapshot(state["snapshot_id"])

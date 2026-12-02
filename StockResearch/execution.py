@@ -22,7 +22,7 @@ def _round_order(quantity: float, holding: float, symbol: str) -> float:
 
 def _limit(symbol: str, day: pd.Timestamp, is_st: bool) -> float:
     if symbol.startswith("688") or (
-        symbol.startswith(("300", "301")) and day >= pd.Timestamp("2020-08-24")
+        symbol.startswith(("300", "301", "302")) and day >= pd.Timestamp("2020-08-24")
     ):
         return 0.20
     return 0.05 if is_st and day < pd.Timestamp("2026-07-06") else 0.10
