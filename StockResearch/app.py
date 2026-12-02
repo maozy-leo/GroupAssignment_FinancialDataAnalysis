@@ -3,565 +3,371 @@
 from __future__ import annotations
 
 import argparse
-from copy import deepcopy
 import json
 from pathlib import Path
 import re
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs
 
-import pandas as pd
 from dash import ALL, Dash, Input, Output, State, ctx, dcc, html, no_update
 from dash.exceptions import PreventUpdate
 
-from . import editor
+from . import studio_views as studio
 from . import views
 from . import visuals
-from .research_schema import validate_plan
 
 if TYPE_CHECKING:
     from .service import ResearchService
 
-NAV_ICONS = ["/", "▦", "∿", "◒", "▥"]
 
-
-def first_draft(service: ResearchService, snapshots: list[dict]) -> dict:
-    """Set the initial context using a stored snapshot and editable graph."""
-    snap = snapshots[0] if snapshots else {}
-    end = snap.get("end")
-    start = None
-    if end:
-        start = max(snap["start"], (pd.Timestamp(end) - pd.DateOffset(years=2)).date().isoformat())
-    return dict(
-        plan=service.example(len(snap["symbols"]) if snap else 8),
-        snapshot_id=snap.get("snapshot_id"),
-        start=start,
-        end=end,
-        parent_run_id=None,
-    )
-
-
-def read_form(values: list, keys: list[dict]) -> dict:
-    """Collect the currently mounted page's typed form values."""
-    return {item["key"]: value for item, value in zip(keys, values)}
-
-
-def append_branch(plan: dict, source: str, role: str) -> dict:
-    """Append a portfolio or backtest branch while retaining the original experiment.
-
-    Args:
-        plan: Existing validated research graph.
-        source: Signal or weight producer ID in that graph.
-        role: Expected return, risk, ranking score for a rule strategy, or target weights.
-    Returns:
-        Independently editable draft with branch and optional comparison.
-    """
-    if role not in {"alpha", "risk", "score", "weights"}:
-        raise ValueError("未知的组合输入用途。")
-    result = deepcopy(plan)
-    nodes = result["nodes"]
-    used = {n["id"] for n in nodes}
-    ledgers = [n for n in nodes if n["tool"] == "backtest"]
-    baseline = next((n for n in ledgers if n["inputs"]["weights"] == source), None)
-    baseline = baseline or next(iter(ledgers), None)
-    original_portfolio = next(
-        (n for n in nodes if baseline and n["id"] == baseline["inputs"]["weights"]), {}
-    )
-
-    def identifier(stem: str) -> str:
-        prefix = stem[:55]
-        candidate = prefix
-        index = 2
-        while candidate in used:
-            candidate = f"{prefix}_{index}"
-            index += 1
-        used.add(candidate)
-        return candidate
-
-    if role in {"alpha", "risk"}:
-        weights = identifier(f"{source}_weights")
-        constraints = original_portfolio.get("params", {})
-        cap = {k: constraints[k] for k in ("max_weight",) if k in constraints}
-        if not original_portfolio:
-            cap["max_weight"] = 1.0
-        nodes.append(
-            {
-                "id": weights,
-                "tool": "allocate",
-                "inputs": {"prices": "market", role: source},
-                "params": {
-                    "method": "mean_variance" if role == "alpha" else "risk_parity",
-                    **cap,
-                },
-            }
-        )
-    elif role == "score":
-        weights = identifier(f"{source}_rules")
-        nodes.append(
-            {
-                "id": weights,
-                "tool": "strategy",
-                "inputs": {"prices": "market", "score": source},
-                "params": {},
-            }
-        )
-    else:
-        weights = source
-    bt = identifier(f"{source}_ledger")
-    nodes.append(
-        {
-            "id": bt,
-            "tool": "backtest",
-            "inputs": {"prices": "market", "weights": weights},
-            "params": deepcopy(baseline.get("params", {})) if baseline else {},
-        }
-    )
-    if baseline:
-        nodes.append(
-            {
-                "id": identifier("branch_comparison"),
-                "tool": "compare",
-                "inputs": {"left": bt, "right": baseline["id"]},
-                "params": {},
-            }
-        )
-    result["name"] = str(plan["name"]) + " · 派生分支"
-    validate_plan(result)
-    return result
-
-
-def _history(service: ResearchService) -> list[dict]:
-    return [
-        {"label": f"{r['name']} · {r['run_id'][:8]}", "value": r["run_id"]}
-        for r in service.history()
-        if r.get("status") == "completed"
-    ]
-
-
-def _layout(service: ResearchService) -> html.Div:
-    choices = _history(service)
-    snapshots = service.snapshots()
+def _layout() -> html.Div:
+    """Build the shared navigation; pages select a single session or result by URL."""
     return html.Div(
         [
-            dcc.Location(id="url", refresh=False),
-            dcc.Store(id="draft", storage_type="session", data=first_draft(service, snapshots)),
-            dcc.Store(id="sweep-runs", storage_type="session"),
-            dcc.Store(id="revision", data=0),
+            dcc.Location(id="url", refresh="callback-nav"),
+            dcc.Store(id="refresh-token", data=0),
             dcc.Download(id="export"),
-            html.Aside(
+            html.Header(
                 [
-                    dcc.Link(
-                        [
-                            html.Div([html.I(), html.I(), html.I()], className="brand-mark"),
-                            html.B("衡序研究"),
-                        ],
-                        href="/",
-                        className="brand",
-                    ),
+                    dcc.Link([html.I("Q"), html.Span("Quant Lab")], href="/", className="wordmark"),
                     html.Nav(
                         [
-                            dcc.Link(
-                                [html.Span(icon, className="nav-icon"), html.Span(name)],
-                                id=f"link-{i}",
-                                href=url,
-                                className="nav-item",
-                            )
-                            for i, ((url, (name, _)), icon) in enumerate(
-                                zip(views.ROUTES.items(), NAV_ICONS)
-                            )
-                        ]
+                            dcc.Link(name, href=path, id=f"nav-{key}")
+                            for key, name, path in [
+                                ("studio", "研究工作台", "/"),
+                                ("data", "数据中心", "/data"),
+                                ("history", "研究历史", "/history"),
+                            ]
+                        ],
+                        className="topnav",
                     ),
                     html.Div(
-                        [html.Span(className="status-dot"), html.Span("A 股研究终端")],
-                        className="sidebar-foot",
+                        [html.Span(className="market-dot"), "A 股研究终端"], className="exchange"
                     ),
                 ],
-                className="sidebar",
+                className="app-header",
             ),
             html.Main(
                 [
-                    html.Div(
-                        [
-                            html.Span("股票量化研究", className="bread"),
-                            html.Div(
-                                [
-                                    html.Span("当前运行"),
-                                    dcc.Dropdown(
-                                        options=choices,
-                                        value=choices[0]["value"] if choices else None,
-                                        id="active-run",
-                                        clearable=False,
-                                        placeholder="选择已执行的研究",
-                                        persistence=True,
-                                        persistence_type="session",
-                                    ),
-                                    views.button("派生研究", "fork", True),
-                                ],
-                                className="run-control",
-                            ),
-                        ],
-                        className="topbar",
-                    ),
-                    html.Div(
-                        [
-                            html.Div(
-                                [html.Span(id="context", className="eyebrow"), html.H1(id="title")]
-                            ),
-                            html.Div(id="context-tags", className="tags"),
-                        ],
-                        className="page-title",
-                    ),
                     html.Div(id="message", role="status", className="notice"),
-                    dcc.Loading(
-                        html.Section(id="page", className="page"), type="circle", delay_show=200
-                    ),
+                    dcc.Loading(html.Div(id="page"), delay_show=200),
                 ],
-                className="main",
+                className="page",
             ),
-        ],
-        className="shell",
+        ]
     )
 
 
-def _draft_form(fields: dict, draft: dict) -> dict:
-    plan = json.loads(fields["plan"]) if fields.get("plan") else draft["plan"]
-    validate_plan(plan)
-    return {
-        **draft,
-        "plan": plan,
-        "snapshot_id": fields.get("snapshot", draft.get("snapshot_id")),
-        "start": fields.get("start", draft.get("start")),
-        "end": fields.get("end", draft.get("end")),
-        "prompt": fields.get("prompt", "") or "",
-    }
-
-
 def create_app(service: ResearchService | None = None) -> Dash:
-    """Create a stock research terminal around one persistent research service.
+    """Create the Quant Lab application using a shared research service.
 
     Args:
-        service: Application service, defaulting to the local data and results directories.
+        service: Workspace containing persistent conversations, vintages and experiments.
+
     Returns:
-        Dash app with navigable research, market, signal, allocation and backtest URLs.
+        Local Dash interface and versioned API on the same server.
     """
     if service is None:
         from .service import ResearchService
 
         service = ResearchService()
+    from .http_api import register_api
+
     app = Dash(
         __name__,
         assets_folder=str(Path(__file__).parent / "assets"),
         suppress_callback_exceptions=True,
-        title="衡序研究 · 股票量化研究",
+        title="Quant Lab · 股票研究",
+        update_title="Quant Lab · 处理中",
     )
-    from .http_api import register_api
-
     register_api(app.server, service)
-    app.layout = lambda: _layout(service)
+    app.layout = _layout
 
     @app.callback(
         Output("page", "children"),
-        Output("title", "children"),
-        Output("context", "children"),
-        Output("context-tags", "children"),
-        *[Output(f"link-{i}", "className") for i in range(len(views.ROUTES))],
+        Output("nav-studio", "className"),
+        Output("nav-data", "className"),
+        Output("nav-history", "className"),
         Input("url", "pathname"),
         Input("url", "search"),
-        Input("active-run", "value"),
-        Input("draft", "data"),
-        Input("revision", "data"),
+        Input("refresh-token", "data"),
     )
-    def route(
-        path: str,
-        search: str,
-        run_id: str | None,
-        draft: dict,
-        revision: int,
-    ) -> tuple:
-        """Route to the selected result while keeping run and draft context across views."""
+    def route(path: str, search: str, revision: int) -> tuple:
+        """Resolve bookmarkable session, market and experiment URLs."""
         path = path or "/"
-        query = parse_qs((search or "").lstrip("?"))
-        preferred = query.get("node", [None])[0]
-        title, subtitle = views.ROUTES.get(path, ("页面不存在", "研究工作区"))
-        snaps = service.snapshots()
-        draft = draft or first_draft(service, snaps)
-        run = None
-        if run_id:
-            try:
-                run = service.get_run(run_id)
-            except (ValueError, FileNotFoundError, KeyError):
-                pass
-        snapkey = (
-            draft.get("snapshot_id")
-            if path in {"/", "/data"}
-            else ((run or {}).get("snapshot_id") or draft.get("snapshot_id"))
-        )
-        if path == "/data" and query.get("snapshot"):
-            snapkey = query["snapshot"][0]
-        snap = next((s for s in snaps if s["snapshot_id"] == snapkey), {})
-        tags = (
-            [
-                html.Span(f"{len(snap['symbols'])} 只股票", className="pill"),
-                html.Span(snap.get("source", ""), className="source-pill"),
-            ]
-            if snap
-            else []
-        )
-        if run and path in {"/signals", "/allocation", "/backtest"}:
-            label = "样本外" if run.get("study_type") == "holdout" else "评估区间"
-            tags.insert(0, html.Span(f"{label} {run['start']} — {run['end']}", className="pill"))
+        q = {k: v[0] for k, v in parse_qs((search or "").lstrip("?")).items()}
+        area = "data" if path == "/data" else "history" if path == "/history" else "studio"
         try:
             if path == "/":
-                page = views.workspace(service, draft, snaps)
-                page.insert(2, editor.editor_panel(draft["plan"], draft.get("edit_selection")))
-                if run:
-                    parent_snapshot = next(
-                        s for s in snaps if s["snapshot_id"] == run["snapshot_id"]
-                    )
-                    page.append(views.holdout_panel(run, parent_snapshot))
-                    page.append(
-                        html.Details(
-                            [
-                                html.Summary("参数敏感性实验"),
-                                html.Div(
-                                    [
-                                        views.field(
-                                            "父运行节点",
-                                            dcc.Dropdown(
-                                                id=views.fid("sweep-node"),
-                                                options=[n["id"] for n in run["plan"]["nodes"]],
-                                            ),
-                                        ),
-                                        views.field(
-                                            "参数名",
-                                            dcc.Input(
-                                                id=views.fid("sweep-param"),
-                                                type="text",
-                                                placeholder="lookback",
-                                            ),
-                                        ),
-                                        views.field(
-                                            "参数值（JSON 数组）",
-                                            dcc.Input(
-                                                id=views.fid("sweep-values"), value="[40, 60, 90]"
-                                            ),
-                                        ),
-                                        views.button("运行参数实验", "sweep"),
-                                    ],
-                                    className="sweep-form",
-                                ),
-                                html.Div(id="sweep-summary"),
-                            ],
-                            className="catalog",
-                        )
-                    )
-            elif path == "/data":
-                page = views.data_page(service, snaps, snapkey)
-            elif path not in views.ROUTES:
-                page = views.empty("该页面不存在。")
-            elif not run:
-                page = views.empty("请先执行一项研究，或从顶部选择已有运行。")
-            else:
-                kind, label, artifact = {
-                    "/signals": ("signal", "信号", "signals"),
-                    "/allocation": ("alloc", "组合", "weights"),
-                    "/backtest": ("test", "回测", "nav"),
-                }[path]
-                page = views.node_screen(
-                    run,
-                    kind,
-                    label,
-                    artifact,
-                    preferred,
+                page = (
+                    studio.conversation(service, service.session(q["session"]), q)
+                    if q.get("session")
+                    else studio.landing(service, q)
                 )
-        except (KeyError, ValueError, FileNotFoundError) as error:
-            page = html.Div(str(error), className="problem")
-        return (
-            page,
-            title,
-            subtitle,
-            tags,
-            *["nav-item active" if url == path else "nav-item" for url in views.ROUTES],
-        )
+            elif path == "/history":
+                runs = [r for r in service.history(150) if r["status"] == "completed"]
+                page = [
+                    html.Div(
+                        [html.H1("研究历史"), html.P("打开之前的对话，或从一次已完成的实验继续。")],
+                        className="heading",
+                    ),
+                    html.H2("研究会话"),
+                    html.Div(studio.history_rows(service.sessions(), 100), className="record-list"),
+                    html.H2("实验记录", className="section-title"),
+                    html.Div(studio.history_rows(runs, 150), className="record-list"),
+                ]
+            elif path == "/data":
+                snaps = service.snapshots()
+                selected = q.get("snapshot") or (snaps[0]["snapshot_id"] if snaps else None)
+                market = views.data_page(service, snaps, selected)
+                page = [
+                    html.Div(
+                        [
+                            html.H1("数据中心"),
+                            html.P("选择股票行情和因子快照，用同一份数据复现研究。"),
+                        ],
+                        className="heading",
+                    ),
+                    market[1],
+                    studio.factors(service),
+                    html.Details(
+                        [html.Summary("获取新的股票行情"), market[0]],
+                        open=not bool(snaps),
+                        className="catalog",
+                    ),
+                    market[2],
+                    market[3],
+                ]
+            elif path in {"/results", "/signals", "/allocation", "/backtest"}:
+                active = q.get("run") or next(
+                    (r["run_id"] for r in service.history() if r["status"] == "completed"), None
+                )
+                if not active:
+                    page = views.empty("先开始一项研究，即可在此查看结果。")
+                else:
+                    run = service.get_run(active)
+                    overview = path == "/results"
+                    header = html.Div(
+                        [
+                            dcc.Link("← 研究历史", href="/history"),
+                            html.H1("实验结果" if overview else views.ROUTES[path][0]),
+                            html.P(run["name"]),
+                            html.Small(f"{run['start']} — {run['end']}"),
+                        ],
+                        className="heading session-heading",
+                    )
+                    page = [
+                        dcc.Input(id="active-run", value=active, style={"display": "none"}),
+                        header,
+                    ]
+                    if overview:
+                        if q.get("compare"):
+                            try:
+                                page.append(
+                                    studio.version_results(service.get_run(q["compare"]), run)
+                                )
+                            except ValueError as error:
+                                page.append(html.P(str(error), className="problem"))
+                        page.extend(
+                            [
+                                views.button("从此实验继续研究", "fork", True),
+                                studio.results(service, run),
+                                views.holdout_panel(run, service.snapshot(run["snapshot_id"])),
+                            ]
+                        )
+                    else:
+                        kind, title, artifact = {
+                            "/signals": ("signal", "信号", "signals"),
+                            "/allocation": ("alloc", "组合", "weights"),
+                            "/backtest": ("test", "回测", "nav"),
+                        }[path]
+                        page.extend(
+                            [
+                                studio.inspector_links(run),
+                                views.node_screen(
+                                    run,
+                                    kind,
+                                    title,
+                                    artifact,
+                                    q.get("node"),
+                                ),
+                            ]
+                        )
+            else:
+                page = views.empty("找不到这个页面。")
+        except (ValueError, KeyError, RuntimeError) as error:
+            page = views.empty(str(error))
+        return page, *["on" if key == area else "" for key in ("studio", "data", "history")]
 
     @app.callback(
-        Output("draft", "data"),
-        Output("url", "pathname"),
-        Output("active-run", "options"),
-        Output("active-run", "value"),
+        Output("url", "href"),
+        Output("refresh-token", "data"),
         Output("message", "children"),
-        Output("revision", "data"),
-        Output("sweep-runs", "data"),
         Input({"kind": "command", "action": ALL}, "n_clicks"),
         State({"kind": "command", "action": ALL}, "id"),
         State({"kind": "field", "key": ALL}, "value"),
         State({"kind": "field", "key": ALL}, "id"),
-        State("draft", "data"),
-        State("active-run", "value"),
+        State("url", "search"),
+        State("refresh-token", "data"),
+        State("question-input", "value", allow_optional=True),
+        State("data-snap", "value", allow_optional=True),
+        State("active-run", "value", allow_optional=True),
         State("signal-node", "value", allow_optional=True),
         State("alloc-node", "value", allow_optional=True),
-        State("revision", "data"),
-        State("data-snap", "value", allow_optional=True),
+        State("factor-provider", "value", allow_optional=True),
+        State("factor-names", "value", allow_optional=True),
         prevent_initial_call=True,
-        running=[(Output("message", "className"), "notice busy", "notice")],
+        running=[
+            (Output("message", "className"), "notice busy", "notice"),
+            (Output("page", "className"), "working", ""),
+        ],
     )
     def command(
         clicks: list,
         buttons: list,
         values: list,
         keys: list,
-        draft: dict,
-        current: str | None,
-        selected_signal: str | None,
-        selected_weight: str | None,
+        search: str,
         revision: int,
-        selected_snapshot: str | None,
+        prompt: str | None,
+        selected: str | None,
+        run_id: str | None,
+        signal: str | None,
+        weight: str | None,
+        provider: str | None,
+        names: list | None,
     ) -> tuple:
-        """Run a user command, publish the resulting experiment or retain the editable draft."""
+        """Dispatch one explicit user gesture to its corresponding service operation."""
         trigger = ctx.triggered_id
         if not isinstance(trigger, dict) or not any(
             b == dict(trigger) and c for b, c in zip(buttons, clicks)
         ):
             raise PreventUpdate
         action = trigger["action"]
-        fields = read_form(values, keys)
-        out = [no_update] * 7
+        fields = {item["key"]: value for item, value in zip(keys, values)}
+        qs = parse_qs((search or "").lstrip("?"))
+        sid = qs.get("session", [None])[0]
         try:
+            if action == "send":
+                if not (prompt or "").strip():
+                    raise ValueError("请输入研究问题。")
+                pinned = {}
+                if not sid and qs.get("factor_key") and qs.get("factor_snapshot"):
+                    pinned = {qs["factor_key"][0]: qs["factor_snapshot"][0]}
+                sid = sid or service.new_session()["session_id"]
+                service.respond(
+                    sid,
+                    prompt.strip(),
+                    snapshot_id=fields.get("snapshot"),
+                    start=fields.get("start"),
+                    end=fields.get("end"),
+                    factor_pins=pinned or None,
+                )
+                return studio.href("/", session=sid), int(revision or 0) + 1, ""
+            if action == "execute":
+                service.execute_session(sid)
+                return studio.href("/", session=sid), int(revision or 0) + 1, ""
             if action in {"fork", "use-signal", "use-weights"}:
-                if not current:
-                    raise ValueError("请选择已完成的运行。")
-                new = service.fork(current)
-                if action != "fork":
-                    source = selected_signal if action == "use-signal" else selected_weight
-                    new["plan"] = append_branch(
-                        new["plan"],
-                        source,
-                        fields.get("signal-role", "alpha") if action == "use-signal" else "weights",
+                study = service.new_session(run_id=run_id)
+                instruction = None
+                if action in {"use-signal", "use-weights"}:
+                    role = {"alpha": "预期收益", "risk": "条件风险", "score": "选股分数"}.get(
+                        fields.get("signal-role"), "收益"
                     )
-                out[0], out[1], out[4] = new, "/", "已载入父运行的方案、行情版本和评估区间。"
-            elif action == "use-snapshot":
-                if not selected_snapshot:
-                    raise ValueError("请选择真实行情快照。")
-                snap = service.snapshot(selected_snapshot)
-                new = first_draft(service, [snap])
-                out[0], out[1], out[4] = new, "/", "已载入所选股票池与可用评估区间。"
-            elif action == "refresh":
+                    instruction = (
+                        f"保持行情、费用和对照组，用 {signal} 作为{role}新增一条组合及回测分支。"
+                        if action == "use-signal"
+                        else f"使用已有的 {weight} 权重构造新的成本情景并比较。"
+                    )
+                return (
+                    studio.href("/", session=study["session_id"], prompt=instruction),
+                    no_update,
+                    "",
+                )
+            if action == "holdout":
+                child = service.holdout(run_id, fields["holdout-start"], fields["holdout-end"])
+                return studio.href("/results", run=child), no_update, "样本外检验已完成。"
+            if action == "refresh":
                 custom = re.split(r"[\s,，;；]+", (fields.get("custom") or "").strip())
                 symbols = list(
                     dict.fromkeys(
                         [*(fields.get("symbols") or []), *[s.upper() for s in custom if s]]
                     )
                 )
-                sid = service.refresh(symbols, fields.get("fetch-start"), fields.get("fetch-end"))
-                out[0] = {**draft, "snapshot_id": sid}
-                out[4], out[5] = f"行情已入库 · {sid}", int(revision or 0) + 1
-            elif action == "holdout":
-                if not current:
-                    raise ValueError("请选择已完成的父运行。")
-                rid = service.holdout(
-                    current, fields.get("holdout-start"), fields.get("holdout-end")
+                key = service.refresh(symbols, fields["fetch-start"], fields["fetch-end"])
+                return (
+                    studio.href("/data", snapshot=key),
+                    int(revision or 0) + 1,
+                    "行情快照已保存。",
                 )
-                child = service.get_run(rid)
-                out[0], out[2], out[3] = service.fork(rid), _history(service), rid
-                out[1] = (
-                    "/backtest"
-                    if any(n["tool"] == "backtest" for n in child["plan"]["nodes"])
-                    else "/signals"
+            if action == "use-snapshot":
+                if not selected:
+                    raise ValueError("请先选择一份行情快照。")
+                return studio.href("/", snapshot=selected), no_update, ""
+            if action == "acquire":
+                if not selected or not names:
+                    raise ValueError("请先选择行情快照和因子。")
+                service.acquire_factors(selected, provider, names)
+                return (
+                    studio.href("/data", snapshot=selected),
+                    int(revision or 0) + 1,
+                    "因子快照已保存。",
                 )
-                out[4] = f"样本外检验已完成 · {child['start']} — {child['end']}"
-            elif action == "sweep":
-                if not current:
-                    raise ValueError("请选择父运行。")
-                base = service.fork(current)
-                candidates = json.loads(fields.get("sweep-values") or "[]")
-                ids = service.sweep(
-                    base["plan"],
-                    base["snapshot_id"],
-                    base["start"],
-                    base["end"],
-                    fields.get("sweep-node"),
-                    fields.get("sweep-param"),
-                    candidates,
-                    parent_run_id=current,
-                )
-                out[2], out[4], out[6] = (
-                    _history(service),
-                    f"已运行 {len(ids)} 组参数，可在回测页进行同区间比较。",
-                    ids,
-                )
-            else:
-                new = _draft_form(fields, draft)
-                if action in {"apply-node", "remove-node"}:
-                    new["plan"] = editor.edit_node(
-                        new["plan"],
-                        fields,
-                        service.catalog(),
-                        remove=action == "remove-node",
-                    )
-                    new["edit_selection"] = fields.get("edit-id")
-                    out[4] = "节点修改已通过依赖与参数校验。"
-                elif action == "suggest":
-                    if not new["prompt"].strip():
-                        raise ValueError("请先输入研究问题。")
-                    new["plan"] = service.suggest(
-                        new["prompt"],
-                        new["snapshot_id"],
-                        new["start"],
-                        new["end"],
-                        current_plan=new["plan"],
-                        parent_run_id=new.get("parent_run_id"),
-                    )
-                    out[4] = "Agent 方案已生成，可检查依赖和参数后执行。"
-                elif action == "execute":
-                    if not new["snapshot_id"]:
-                        raise ValueError("请从股票数据页获取行情快照。")
-                    rid = service.run(
-                        new["plan"],
-                        new["snapshot_id"],
-                        new["start"],
-                        new["end"],
-                        parent_run_id=new.get("parent_run_id"),
-                    )
-                    out[2], out[3], out[4] = _history(service), rid, f"研究已完成 · {rid}"
-                    if any(n["tool"] == "backtest" for n in new["plan"]["nodes"]):
-                        out[1] = "/backtest"
-                else:
-                    out[4] = "已保存浏览器会话草稿。"
-                out[0] = new
-        except Exception as error:
-            out[4] = html.Div(str(error), className="problem")
-        return tuple(out)
+            raise PreventUpdate
+        except (ValueError, RuntimeError, OSError) as error:
+            return (
+                (studio.href("/", session=sid) if action == "send" and sid else no_update),
+                no_update,
+                html.Span(str(error), className="problem"),
+            )
 
-    @app.callback(
-        Output(views.fid("edit-origin"), "value"),
-        Input("plan-graph", "clickData"),
-        prevent_initial_call=True,
-    )
-    def select_graph_node(point: dict | None) -> Any:
-        node = point["points"][0].get("customdata") if point and point.get("points") else None
-        return node if node and node != "market" else no_update
-
-    @app.callback(
-        Output("edit-tool-row", "children"),
-        Input(views.fid("edit-origin"), "value"),
-        State("draft", "data"),
-    )
-    def edit_tool(origin: str, draft: dict) -> Any:
-        return editor.tool_fields(draft["plan"], origin, service.catalog())
-
-    @app.callback(
-        Output("edit-port-rows", "children"),
-        Input(views.fid("edit-tool"), "value"),
-        State(views.fid("edit-origin"), "value"),
-        State("draft", "data"),
-    )
-    def edit_ports(tool: str, origin: str, draft: dict) -> Any:
-        return editor.port_fields(
-            draft["plan"],
-            origin,
-            tool,
-            service.catalog(),
+    @app.callback(Output("factor-choices", "children"), Input("factor-provider", "value"))
+    def factor_choices(provider: str) -> Any:
+        available = [row for row in service.factor_catalog() if row["provider"] == provider]
+        choices = [
+            {
+                "label": row.get("label")
+                or row.get("title")
+                or row.get("name")
+                or row["factor_key"],
+                "value": row["factor_key"],
+            }
+            for row in available
+        ]
+        return views.field(
+            "选择因子",
+            dcc.Dropdown(
+                id="factor-names",
+                multi=True,
+                options=choices,
+                value=[choices[0]["value"]] if choices else [],
+            ),
         )
+
+    @app.callback(Output("factor-definition", "children"), Input("factor-names", "value"))
+    def factor_definition(names: list | None) -> list:
+        return [
+            html.P(
+                [
+                    html.B(row["factor_key"] + "　"),
+                    row.get("description", ""),
+                    html.A(" 查看来源 ↗", href=row["source_url"], target="_blank")
+                    if row.get("source_url")
+                    else "",
+                ],
+                className="muted",
+            )
+            for row in service.factor_catalog()
+            if row["factor_key"] in (names or [])
+        ]
+
+    @app.callback(Output("factor-vintages", "children"), Input("data-snap", "value"))
+    def saved_factors(market_id: str | None) -> Any:
+        return studio.factor_vintages(service, market_id)
+
+    @app.callback(Output("factor-preview", "children"), Input("factor-preview-select", "value"))
+    def saved_preview(selection: str | None) -> Any:
+        return studio.factor_preview(service, selection) if selection else None
 
     @app.callback(Output("data-body", "children"), Input("data-snap", "value"))
     def render_data(snapshot: str | None) -> Any:
@@ -618,16 +424,6 @@ def create_app(service: ResearchService | None = None) -> Dash:
         try:
             return views.table(service.compare_runs(current, other))
         except ValueError as error:
-            return html.P(str(error), className="problem")
-
-    @app.callback(Output("sweep-summary", "children"), Input("sweep-runs", "data"))
-    def render_sweep(items: list[str] | None) -> Any:
-        if not items or len(items) < 2:
-            return None
-        try:
-            frames = [service.compare_runs(items[0], i) for i in items[1:]]
-            return views.table(pd.concat(frames, ignore_index=True).drop_duplicates())
-        except (KeyError, ValueError, FileNotFoundError) as error:
             return html.P(str(error), className="problem")
 
     @app.callback(

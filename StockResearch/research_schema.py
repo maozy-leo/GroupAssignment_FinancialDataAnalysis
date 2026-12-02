@@ -38,6 +38,37 @@ def _tool(
 
 
 TOOLS = {
+    "optimize_factors": _tool(
+        "signal",
+        "仅用已到期的截面 Rank IC 估计因子均值与收缩协方差，在单因子上限和多头约束下滚动求解组合。输入为已统一好坏方向的因子，输出逐股综合信号、因子权重和拟合审计。",
+        {
+            "prices": "market",
+            "factor_1": "signal",
+            "factor_2": "signal",
+            "factor_3": "signal?",
+            "factor_4": "signal?",
+        },
+        {
+            "window": _integer(126, 20, 756),
+            "horizon": _integer(5, 1, 63),
+            "refit_every": _integer(21, 1, 126),
+            "min_observations": _integer(20, 5, 756),
+            "risk_aversion": _number(4, 0.01, 100),
+            "shrinkage": _number(0.2, 0, 1),
+            "max_weight": _number(1, 0.25, 1),
+        },
+    ),
+    "factor": _tool(
+        "signal",
+        "从开源因子库取得与当前行情版本匹配的逐日逐股因子。provider 与 name 取自因子目录；"
+        "如 qlib/roc20 或 baostock/pb_mrq。因子保留原始单位及缺失值。可选固定因子版本。",
+        {"prices": "market"},
+        {
+            "provider": {"type": "string", "minLength": 1},
+            "name": {"type": "string", "minLength": 1},
+            "factor_snapshot_id": {"type": "string", "minLength": 1},
+        },
+    ),
     "learn": _tool(
         "signal",
         "从上游自定义的1至4个因子训练股票池联合模型，滚动重估；只使用已实现的持有期标签，输出年化算术预期收益和训练审计。",
@@ -122,12 +153,15 @@ TOOLS = {
     ),
     "strategy": _tool(
         "weights",
-        "逐股按 score 降序选前 K 只，可将任意因子接入 gate 进行择时，仅当 gate > threshold 才持仓。"
-        "同一因子可同时连接 score 和 gate。equal 等权，proportional 按正分数比例分配。"
+        "按 direction 对合格股票的 score 排序选前 K 只。低估值或低波动偏好用 ascending 选择最低分；"
+        "强动量或高预测收益用 descending 选择最高分，旧图默认 descending。"
+        "可将因子接入 gate 进行择时，仅当 gate > threshold 才持仓。"
+        "同一因子可同时连接 score 和 gate。equal 等权；proportional 须搭配 descending，按正分数比例分配。"
         "单股仓位受限，未分配预算持现。无股票合格时生成清仓目标，交给 backtest 次日开盘执行。",
         {"prices": "market", "score": "signal", "gate": "signal?"},
         {
             "mode": _choice("equal", "proportional"),
+            "direction": _choice("descending", "ascending"),
             "threshold": _number(0, -1e12, 1e12),
             "top_k": _integer(5, 1, 1000),
             "max_weight": _number(1, 0.001, 1),
@@ -192,6 +226,16 @@ TOOLS = {
 }
 
 
+TOOLS["factor"]["parameters"]["required"] = ["provider", "name"]
+
+
+# Proportional sizing uses the positive score itself as a portfolio preference.
+TOOLS["strategy"]["parameters"]["not"] = {
+    "properties": {"direction": {"const": "ascending"}, "mode": {"const": "proportional"}},
+    "required": ["direction", "mode"],
+}
+
+
 def tool_catalog() -> list[dict]:
     """Return a fresh list of JSON tool schemas with input port types and parameter defaults."""
     return [{"name": name, **deepcopy(spec)} for name, spec in TOOLS.items()]
@@ -250,8 +294,16 @@ def ordered_nodes(plan: dict) -> list[dict]:
             or any(p not in inputs for p, definition in ports.items() if definition["required"])
         ):
             raise ValueError(f"节点 {name} 的输入端口无效，可用端口 {list(ports)}。")
-        defaults = {k: v["default"] for k, v in spec["parameters"]["properties"].items()}
+        defaults = {
+            k: v["default"] for k, v in spec["parameters"]["properties"].items() if "default" in v
+        }
         registered[name] = {**node, "inputs": dict(inputs), "params": {**defaults, **params}}
+        if tool == "optimize_factors":
+            factors = [v for k, v in inputs.items() if k.startswith("factor_")]
+            if len(set(v for v in factors if isinstance(v, str))) != len(factors):
+                raise ValueError(f"节点 {name} 的因子输入须互不重复。")
+            if registered[name]["params"]["max_weight"] * len(factors) < 1 - 1e-10:
+                raise ValueError(f"节点 {name} 的单因子上限不足以构成满权重组合。")
         if tool == "expression":
             from .expressions import validate_formula
 

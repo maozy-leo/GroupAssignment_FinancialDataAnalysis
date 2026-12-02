@@ -1,0 +1,59 @@
+{
+  "title": "训练滚动预测模型",
+  "description": "将两个上游特征交给滚动机器学习模型，产生可审计的持有期收益预测。",
+  "version": "1.0.0",
+  "bindings": {
+    "first": "signal",
+    "second": "signal"
+  },
+  "options": {
+    "type": "object",
+    "properties": {
+      "method": {
+        "type": "string",
+        "default": "ridge",
+        "enum": [
+          "ridge",
+          "gradient_boosting"
+        ]
+      },
+      "window": {
+        "type": "integer",
+        "default": 126,
+        "minimum": 10,
+        "maximum": 756
+      },
+      "horizon": {
+        "type": "integer",
+        "default": 5,
+        "minimum": 1,
+        "maximum": 63
+      },
+      "refit_every": {
+        "type": "integer",
+        "default": 21,
+        "minimum": 1,
+        "maximum": 126
+      }
+    },
+    "additionalProperties": false
+  },
+  "nodes": [
+    {
+      "id": "forecast",
+      "tool": "learn",
+      "inputs": {
+        "prices": "market",
+        "feature_1": "$input.first",
+        "feature_2": "$input.second"
+      },
+      "params": {
+        "method": "$option.method",
+        "window": "$option.window",
+        "horizon": "$option.horizon",
+        "refit_every": "$option.refit_every"
+      }
+    }
+  ],
+  "output": "forecast"
+}

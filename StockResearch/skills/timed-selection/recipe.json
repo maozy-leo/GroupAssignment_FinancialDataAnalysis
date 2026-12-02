@@ -1,0 +1,78 @@
+{
+  "title": "把选股与择时组合",
+  "description": "将逐股排序分数和独立择时条件组合成可执行目标权重。",
+  "version": "1.0.0",
+  "bindings": {
+    "score": "signal",
+    "gate": "signal"
+  },
+  "options": {
+    "type": "object",
+    "properties": {
+      "mode": {
+        "type": "string",
+        "default": "equal",
+        "enum": [
+          "equal",
+          "proportional"
+        ]
+      },
+      "frequency": {
+        "type": "string",
+        "default": "weekly",
+        "enum": [
+          "weekly",
+          "monthly",
+          "daily"
+        ]
+      },
+      "top_k": {
+        "type": "integer",
+        "default": 4,
+        "minimum": 1,
+        "maximum": 1000
+      },
+      "max_weight": {
+        "type": "number",
+        "default": 0.25,
+        "exclusiveMinimum": 0,
+        "maximum": 1
+      },
+      "threshold": {
+        "type": "number",
+        "default": 0,
+        "minimum": -1000000000000.0,
+        "maximum": 1000000000000.0
+      },
+      "direction": {
+        "type": "string",
+        "default": "descending",
+        "enum": [
+          "descending",
+          "ascending"
+        ]
+      }
+    },
+    "additionalProperties": false
+  },
+  "nodes": [
+    {
+      "id": "weights",
+      "tool": "strategy",
+      "inputs": {
+        "prices": "market",
+        "score": "$input.score",
+        "gate": "$input.gate"
+      },
+      "params": {
+        "mode": "$option.mode",
+        "frequency": "$option.frequency",
+        "top_k": "$option.top_k",
+        "max_weight": "$option.max_weight",
+        "threshold": "$option.threshold",
+        "direction": "$option.direction"
+      }
+    }
+  ],
+  "output": "weights"
+}

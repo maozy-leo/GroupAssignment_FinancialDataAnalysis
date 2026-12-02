@@ -9,6 +9,7 @@ from typing import Any
 from flask import Blueprint, Flask, Response, jsonify, request
 
 from .agent import AgentError
+from .research_skills import skill_catalog
 from .service import ResearchService
 
 
@@ -48,6 +49,72 @@ def register_api(server: Flask, service: ResearchService) -> None:
     @api.get("/catalog")
     def catalog() -> Response:
         return jsonify(service.catalog())
+
+    @api.get("/skills")
+    def skills() -> Response:
+        return jsonify(skill_catalog())
+
+    @api.get("/sessions")
+    def sessions() -> Response:
+        return jsonify(service.sessions(int(request.args.get("limit", "60"))))
+
+    @api.post("/sessions")
+    def create_session() -> tuple[Response, int]:
+        body = _payload({}, {"title": str, "run_id": str}) if request.data else {}
+        return jsonify(service.new_session(**body)), 201
+
+    @api.get("/sessions/<session_id>")
+    def session(session_id: str) -> Response:
+        return jsonify(service.session(session_id))
+
+    @api.post("/sessions/<session_id>/messages")
+    def respond(session_id: str) -> Response:
+        body = _payload(
+            {"prompt": str}, {"snapshot_id": str, "start": str, "end": str, "factor_pins": dict}
+        )
+        return jsonify(service.respond(session_id, **body))
+
+    @api.post("/sessions/<session_id>/execute")
+    def execute_session(session_id: str) -> Response:
+        return jsonify(service.execute_session(session_id))
+
+    @api.get("/factors/catalog")
+    def factor_catalog() -> Response:
+        return jsonify(service.factor_catalog())
+
+    @api.get("/factors/snapshots")
+    def factor_snapshots() -> Response:
+        return jsonify(service.factor_snapshots(request.args.get("snapshot_id")))
+
+    @api.post("/factors/snapshots")
+    def acquire_factors() -> tuple[Response, int]:
+        body = _payload({"snapshot_id": str, "provider": str, "names": list})
+        return jsonify(service.acquire_factors(**body)), 201
+
+    @api.get("/factors/snapshots/<vintage>")
+    def factor_manifest(vintage: str) -> Response:
+        return jsonify(service.factors.describe(vintage))
+
+    @api.get("/factors/snapshots/<vintage>/values")
+    def factor_values(vintage: str) -> Response:
+        limit = int(request.args.get("limit", "100"))
+        offset = int(request.args.get("offset", "0"))
+        if not 1 <= limit <= 1000 or offset < 0:
+            raise ValueError("limit 须介于 1 与 1000 之间，offset 应非负。")
+        frame = (
+            service.factor_values(vintage, request.args.get("key", ""))
+            .rename_axis("date")
+            .reset_index()
+        )
+        part = frame.iloc[offset : offset + limit]
+        return jsonify(
+            {
+                "columns": list(frame),
+                "total": len(frame),
+                "offset": offset,
+                "rows": json.loads(part.to_json(orient="records", date_format="iso")),
+            }
+        )
 
     @api.get("/snapshots")
     def snapshots() -> Response:

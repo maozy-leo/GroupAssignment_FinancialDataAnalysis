@@ -1,0 +1,78 @@
+{
+  "title": "估计组合因子权重",
+  "description": "用已经成熟的截面 Rank IC 算术均值和协方差优化非负因子权重，滚动生成选股分数。",
+  "version": "1.0.0",
+  "bindings": {
+    "first": "signal",
+    "second": "signal"
+  },
+  "options": {
+    "type": "object",
+    "properties": {
+      "window": {
+        "type": "integer",
+        "default": 126,
+        "minimum": 20,
+        "maximum": 756
+      },
+      "horizon": {
+        "type": "integer",
+        "default": 5,
+        "minimum": 1,
+        "maximum": 63
+      },
+      "refit_every": {
+        "type": "integer",
+        "default": 21,
+        "minimum": 1,
+        "maximum": 126
+      },
+      "min_observations": {
+        "type": "integer",
+        "default": 20,
+        "minimum": 5,
+        "maximum": 756
+      },
+      "max_weight": {
+        "type": "number",
+        "default": 1,
+        "minimum": 0.25,
+        "maximum": 1
+      },
+      "shrinkage": {
+        "type": "number",
+        "default": 0.2,
+        "minimum": 0,
+        "maximum": 1
+      },
+      "risk_aversion": {
+        "type": "number",
+        "default": 4,
+        "minimum": 0.01,
+        "maximum": 100
+      }
+    },
+    "additionalProperties": false
+  },
+  "nodes": [
+    {
+      "id": "score",
+      "tool": "optimize_factors",
+      "inputs": {
+        "prices": "market",
+        "factor_1": "$input.first",
+        "factor_2": "$input.second"
+      },
+      "params": {
+        "window": "$option.window",
+        "horizon": "$option.horizon",
+        "refit_every": "$option.refit_every",
+        "min_observations": "$option.min_observations",
+        "max_weight": "$option.max_weight",
+        "shrinkage": "$option.shrinkage",
+        "risk_aversion": "$option.risk_aversion"
+      }
+    }
+  ],
+  "output": "score"
+}

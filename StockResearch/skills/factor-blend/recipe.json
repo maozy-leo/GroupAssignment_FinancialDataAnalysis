@@ -1,0 +1,70 @@
+{
+  "title": "组合截面因子",
+  "description": "对两个不同量纲的股票因子按日变换后合成可重用的选股分数。",
+  "version": "1.0.0",
+  "bindings": {
+    "left": "signal",
+    "right": "signal"
+  },
+  "options": {
+    "type": "object",
+    "properties": {
+      "method": {
+        "type": "string",
+        "default": "rank",
+        "enum": [
+          "rank",
+          "zscore"
+        ]
+      },
+      "left_weight": {
+        "type": "number",
+        "default": 0.5,
+        "minimum": -10,
+        "maximum": 10
+      },
+      "right_weight": {
+        "type": "number",
+        "default": 0.5,
+        "minimum": -10,
+        "maximum": 10
+      }
+    },
+    "additionalProperties": false
+  },
+  "nodes": [
+    {
+      "id": "left",
+      "tool": "transform",
+      "inputs": {
+        "signal": "$input.left"
+      },
+      "params": {
+        "method": "$option.method"
+      }
+    },
+    {
+      "id": "right",
+      "tool": "transform",
+      "inputs": {
+        "signal": "$input.right"
+      },
+      "params": {
+        "method": "$option.method"
+      }
+    },
+    {
+      "id": "score",
+      "tool": "combine",
+      "inputs": {
+        "left": "$node.left",
+        "right": "$node.right"
+      },
+      "params": {
+        "left_weight": "$option.left_weight",
+        "right_weight": "$option.right_weight"
+      }
+    }
+  ],
+  "output": "score"
+}

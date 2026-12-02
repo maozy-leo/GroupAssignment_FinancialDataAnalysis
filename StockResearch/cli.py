@@ -9,6 +9,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from .service import ResearchService
+from .research_skills import skill_catalog
 
 
 def _write(data: object, output: Path | None = None) -> None:
@@ -26,13 +27,35 @@ def _write(data: object, output: Path | None = None) -> None:
 
 
 def _arguments() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="股票研究工作台")
+    parser = argparse.ArgumentParser(description="Quant Lab · A 股研究")
     parser.add_argument("--home", type=Path, help="行情与实验目录")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("catalog", help="发现基础工具、端口类型与参数范围")
     commands.add_parser("history", help="查看实验")
     commands.add_parser("snapshots", help="查看真实行情版本")
     commands.add_parser("universe", help="查看股票池目录")
+    commands.add_parser("skills", help="查看版本化研究技能")
+    commands.add_parser("factor-catalog", help="查看因子来源、定义和单位")
+    factors = commands.add_parser("factors", help="查询已存因子版本")
+    factors.add_argument("--snapshot")
+    fetch = commands.add_parser("fetch-factors", help="联网获取或计算一组开源因子")
+    fetch.add_argument("--snapshot", required=True)
+    fetch.add_argument("--provider", required=True)
+    fetch.add_argument("names", nargs="+")
+    commands.add_parser("sessions", help="列出研究会话")
+    new = commands.add_parser("new", help="新建研究会话，或从已完成实验继续")
+    new.add_argument("--title")
+    new.add_argument("--run-id")
+    ask = commands.add_parser("ask", help="生成方案、修改假设或追问观测结果")
+    ask.add_argument("session_id")
+    ask.add_argument("prompt")
+    ask.add_argument("--snapshot")
+    ask.add_argument("--start")
+    ask.add_argument("--end")
+    execute = commands.add_parser("execute", help="执行会话中已确认的当前方案")
+    execute.add_argument("session_id")
+    session = commands.add_parser("session", help="读取完整会话记录和历次结果")
+    session.add_argument("session_id")
     holdout = commands.add_parser("holdout", help="锁定父实验的计划与数据版本进行后续样本检验")
     holdout.add_argument("run_id")
     holdout.add_argument("--start", required=True)
@@ -77,6 +100,32 @@ def main() -> None:
         _write(service.snapshots())
     elif args.command == "universe":
         _write(service.universe())
+    elif args.command == "skills":
+        _write(skill_catalog())
+    elif args.command == "factor-catalog":
+        _write(service.factor_catalog())
+    elif args.command == "factors":
+        _write(service.factor_snapshots(args.snapshot))
+    elif args.command == "fetch-factors":
+        _write(service.acquire_factors(args.snapshot, args.provider, args.names))
+    elif args.command == "new":
+        _write(service.new_session(args.title, args.run_id))
+    elif args.command == "sessions":
+        _write(service.sessions())
+    elif args.command == "session":
+        _write(service.session(args.session_id))
+    elif args.command == "ask":
+        _write(
+            service.respond(
+                args.session_id,
+                args.prompt,
+                args.snapshot,
+                args.start,
+                args.end,
+            )
+        )
+    elif args.command == "execute":
+        _write(service.execute_session(args.session_id))
     elif args.command == "holdout":
         run_id = service.holdout(args.run_id, args.start, args.end)
         state = service.get_run(run_id)

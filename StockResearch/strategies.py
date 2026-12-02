@@ -49,10 +49,11 @@ def strategy_weights(
 
     Args:
         prices: Adjusted closes [sessions, stocks] including warmup history.
-        score: Higher-is-better score on the same grid as prices.
+        score: Dated signal values on the same grid as prices; direction controls preference.
         gate: Optional entry/holding condition, strictly above threshold per stock.
         start: First execution session, or a calendar day before it.
-        params: Frequency, threshold, top-k, allocation mode, cap and gross budget.
+        params: Frequency, direction (ascending or descending), gate threshold,
+            top-k, allocation mode, cap and gross budget.
 
     Returns:
         Target weights [decision dates, stocks] and dated, auditable tables. Missing
@@ -68,9 +69,14 @@ def strategy_weights(
     if gate is not None:
         gates = gate.loc[dates, symbols]
         eligible &= np.isfinite(gates) & gates.gt(params["threshold"])
+    direction = params.get("direction", "descending")
+    if direction not in {"ascending", "descending"}:
+        raise ValueError(f"未知选股方向 {direction!r}。")
     if params["mode"] == "proportional":
+        if direction == "ascending":
+            raise ValueError("升序选股请使用等权，或将低值偏好显式变换为正向分数后按比例配置。")
         eligible &= scores.gt(0)
-    ranks = scores.where(eligible).rank(axis=1, ascending=False, method="first")
+    ranks = scores.where(eligible).rank(axis=1, ascending=direction == "ascending", method="first")
     selected = ranks.le(params["top_k"])
 
     weights = pd.DataFrame(0.0, index=dates, columns=symbols)
@@ -107,6 +113,7 @@ def strategy_weights(
     # All weight cells, including explicit cash exits, are present in row-major order.
     decisions = audit.assign(
         score=scores.to_numpy().ravel(),
+        selection_rank=ranks.to_numpy().ravel(),
         gate_value=np.nan if gates is None else gates.to_numpy().ravel(),
         is_eligible=eligible.to_numpy().ravel(),
     )

@@ -16,8 +16,10 @@ if TYPE_CHECKING:
 
 
 ROUTES = {
-    "/": ("研究工作区", "方案与执行"),
-    "/data": ("股票数据", "行情与覆盖"),
+    "/": ("研究工作台", "方案与执行"),
+    "/history": ("研究历史", "研究与实验"),
+    "/results": ("研究结果", "证据与对照"),
+    "/data": ("数据中心", "行情与因子"),
     "/signals": ("预测与信号", "估计与检验"),
     "/allocation": ("组合配置", "权重与风险"),
     "/backtest": ("策略回测", "成交与绩效"),
@@ -172,7 +174,7 @@ def chain(run: dict, node_id: str) -> html.Div:
     }
     for key in ordered:
         tool = nodes.get(key, {}).get("tool", "market")
-        href = links.get(tool, "/signals") + "?node=" + quote(key)
+        href = links.get(tool, "/signals") + "?run=" + quote(run["run_id"]) + "&node=" + quote(key)
         if tool == "market":
             href = "/data?snapshot=" + quote(run["snapshot_id"])
         components.append(dcc.Link(key, href=href, className="chip"))
@@ -305,106 +307,6 @@ def holdout_panel(run: dict, snapshot: dict) -> html.Details:
         controls.append(button("执行锁定方案", "holdout"))
         contents.append(html.Div(controls, className="inline-form"))
     return html.Details(contents, className="catalog")
-
-
-def workspace(service: ResearchService, draft: dict, snaps: list[dict]) -> list:
-    """Build an editable plan canvas from the session draft and market snapshots."""
-    plan = draft["plan"]
-    choices = [
-        {
-            "label": f"{s['start']} — {s['end']} · {len(s['symbols'])} 只 · {s['snapshot_id'][:12]}",
-            "value": s["snapshot_id"],
-        }
-        for s in snaps
-    ]
-    source = draft.get("parent_run_id")
-    plan_nodes = plan.get("nodes", [])
-    return [
-        html.Div(
-            [
-                card(
-                    "研究问题",
-                    dcc.Textarea(
-                        id=fid("prompt"),
-                        value=draft.get("prompt", ""),
-                        placeholder="例如：预测未来收益，以波动率约束仓位，并与等权策略比较。",
-                        className="prompt",
-                    ),
-                    html.Div(
-                        [
-                            html.Span("DeepSeek", className="llm"),
-                            button("生成或修改方案", "suggest"),
-                        ],
-                        className="end-row",
-                    ),
-                ),
-                card(
-                    "行情与评估区间",
-                    field(
-                        "研究快照",
-                        dcc.Dropdown(
-                            id=fid("snapshot"),
-                            options=choices,
-                            value=draft.get("snapshot_id"),
-                            clearable=False,
-                        ),
-                    ),
-                    html.Div(
-                        [
-                            field(
-                                "评估起点",
-                                dcc.Input(id=fid("start"), type="date", value=draft.get("start")),
-                            ),
-                            field(
-                                "评估终点",
-                                dcc.Input(id=fid("end"), type="date", value=draft.get("end")),
-                            ),
-                        ],
-                        className="two",
-                    ),
-                ),
-            ],
-            className="grid-main",
-        ),
-        card(
-            "研究流程",
-            html.Div(
-                className="graph-frame", children=graph(visuals.plan_graph(plan), "plan-graph")
-            ),
-            html.Div(
-                [
-                    html.Span(f"{len(plan_nodes)} 个节点"),
-                    html.Span(f"派生自 {source[:10]}" if source else "独立草稿"),
-                ],
-                className="plan-meta",
-            ),
-            extra=html.Span(plan.get("name", "研究草稿"), className="pill"),
-        ),
-        card(
-            "方案编辑器",
-            html.Details(
-                [
-                    html.Summary("查看与编辑节点 JSON"),
-                    dcc.Textarea(
-                        id=fid("plan"),
-                        value=json.dumps(plan, ensure_ascii=False, indent=2),
-                        className="code-edit",
-                    ),
-                ]
-            ),
-            html.Div(
-                [button("保存到草稿", "save", True), button("执行研究", "execute")],
-                className="actions",
-            ),
-        ),
-        html.Details(
-            [
-                html.Summary("可调用工具与输入协议"),
-                html.Pre(json.dumps(service.catalog(), ensure_ascii=False, indent=2)),
-            ],
-            className="catalog",
-        ),
-    ]
 
 
 def data_page(service: ResearchService, snaps: list[dict], selected: str | None) -> list:
@@ -583,6 +485,33 @@ def signal_body(service: ResearchService, run: dict, key: str) -> list:
                 className="grid-even",
             )
         )
+    if "factor_weights" in run["artifacts"].get(key, []):
+        weights = service.table(run["run_id"], key, "factor_weights")
+        learning.append(
+            card(
+                "因子组合权重",
+                graph(
+                    visuals.line_chart(
+                        weights,
+                        "weight",
+                        "factor",
+                        True,
+                    )
+                ),
+            )
+        )
+        if "fit_audit" in run["artifacts"][key]:
+            audit = service.table(run["run_id"], key, "fit_audit")
+            learning.append(
+                card(
+                    "最近训练期记录",
+                    table(
+                        audit.sort_values("date", ascending=False)
+                        if "date" in audit
+                        else audit.tail(12)
+                    ),
+                )
+            )
     return [
         chain(run, key),
         metrics(
@@ -667,7 +596,9 @@ def allocation_body(service: ResearchService, run: dict, key: str) -> list:
             card(
                 "样本期组合净值",
                 graph(visuals.line_chart(result, "nav", "strategy")),
-                extra=dcc.Link("查看回测 →", href="/backtest?node=" + quote(linked[0])),
+                extra=dcc.Link(
+                    "查看回测 →", href="/backtest?run=" + quote(rid) + "&node=" + quote(linked[0])
+                ),
             )
         )
     else:

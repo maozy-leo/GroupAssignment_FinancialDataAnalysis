@@ -1,0 +1,75 @@
+{
+  "title": "比较组合与基准",
+  "description": "将一组目标权重和同股票池等权基准送入固定回测引擎并比较扣费结果。",
+  "version": "1.0.0",
+  "bindings": {
+    "weights": "weights"
+  },
+  "options": {
+    "type": "object",
+    "properties": {
+      "frequency": {
+        "type": "string",
+        "default": "monthly",
+        "enum": [
+          "monthly",
+          "weekly",
+          "daily"
+        ]
+      },
+      "slippage_bps": {
+        "type": "number",
+        "default": 5,
+        "minimum": 0,
+        "maximum": 100
+      }
+    },
+    "additionalProperties": false
+  },
+  "nodes": [
+    {
+      "id": "equal",
+      "tool": "allocate",
+      "inputs": {
+        "prices": "market"
+      },
+      "params": {
+        "method": "equal",
+        "frequency": "$option.frequency",
+        "max_weight": 1
+      }
+    },
+    {
+      "id": "model",
+      "tool": "backtest",
+      "inputs": {
+        "prices": "market",
+        "weights": "$input.weights"
+      },
+      "params": {
+        "slippage_bps": "$option.slippage_bps"
+      }
+    },
+    {
+      "id": "baseline",
+      "tool": "backtest",
+      "inputs": {
+        "prices": "market",
+        "weights": "$node.equal"
+      },
+      "params": {
+        "slippage_bps": "$option.slippage_bps"
+      }
+    },
+    {
+      "id": "comparison",
+      "tool": "compare",
+      "inputs": {
+        "left": "$node.model",
+        "right": "$node.baseline"
+      },
+      "params": {}
+    }
+  ],
+  "output": "comparison"
+}

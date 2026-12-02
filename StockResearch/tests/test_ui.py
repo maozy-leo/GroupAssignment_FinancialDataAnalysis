@@ -2,62 +2,65 @@
 
 from __future__ import annotations
 
-from copy import deepcopy
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from StockResearch import editor, views
-from StockResearch.app import append_branch, create_app
+from StockResearch import studio_views, views
+from StockResearch.app import create_app
 from StockResearch.examples import example_plan
-from StockResearch.research_schema import tool_catalog, validate_plan
+from plotly.utils import PlotlyJSONEncoder
 from StockResearch.service import ResearchService
 
 
 class ResearchInterfaceTest(unittest.TestCase):
     """Exercise the Dash application through its public service and editing interfaces."""
 
-    def test_node_rename_rewires_downstream_and_retains_parent(self) -> None:
-        parent = example_plan()
-        fields = {
-            "edit-origin": "forecast",
-            "edit-id": "predicted_return",
-            "edit-tool": "signal",
-            "port:prices": "market",
-            "param:method": "ar1",
-            "param:window": 80,
-        }
-        edited = editor.edit_node(parent, fields, tool_catalog())
-        nodes = {node["id"]: node for node in edited["nodes"]}
-        self.assertEqual(nodes["forecast_rank"]["inputs"]["signal"], "predicted_return")
-        self.assertEqual(nodes["predicted_return"]["params"]["window"], 80)
-        self.assertEqual(parent["nodes"][0]["id"], "forecast")
-        with self.assertRaisesRegex(ValueError, "下游"):
-            editor.edit_node(
-                edited,
-                {"edit-origin": "predicted_return"},
-                tool_catalog(),
-                remove=True,
-            )
+    def test_home_has_one_primary_question_and_optional_scope(self) -> None:
+        with TemporaryDirectory() as home:
+            service = ResearchService(Path(home))
+            contents = studio_views.landing(service, {"idea": "factor"})
+            rendered = json.dumps(contents, cls=PlotlyJSONEncoder, ensure_ascii=False)
+            self.assertIn("question-input", rendered)
+            self.assertIn(studio_views.IDEAS["factor"][2], rendered)
+            self.assertIn("生成研究方案", rendered)
+            self.assertNotIn("研究图与工具参数", rendered)
+            self.assertNotIn("edit-origin", rendered)
+            self.assertEqual(service.sessions(), [])
 
-    def test_branch_preserves_baseline_costs_limits_and_ancestry(self) -> None:
-        parent = example_plan()
-        by_id = {node["id"]: node for node in parent["nodes"]}
-        by_id["strategy"]["params"]["commission_bps"] = 6.5
-        saved = deepcopy(parent)
-        child = append_branch(parent, "alpha", "alpha")
-        allocate, backtest, compare = child["nodes"][-3:]
-        self.assertEqual(parent, saved)
-        self.assertEqual(allocate["inputs"]["alpha"], "alpha")
-        self.assertEqual(
-            allocate["params"]["max_weight"], by_id["portfolio"]["params"]["max_weight"]
-        )
-        self.assertEqual(backtest["inputs"]["weights"], allocate["id"])
-        self.assertEqual(backtest["params"], by_id["strategy"]["params"])
-        self.assertEqual(compare["inputs"], {"left": backtest["id"], "right": "strategy"})
-        reused = append_branch(child, "portfolio", "weights")
-        validate_plan(reused)
-        self.assertEqual(reused["nodes"][-2]["inputs"]["weights"], "portfolio")
+    def test_session_keeps_plan_revision_and_transcript_together(self) -> None:
+        with TemporaryDirectory() as home:
+            service = ResearchService(Path(home))
+            study = service.new_session("研究动量")
+            study.update(
+                plan=example_plan(),
+                plan_revision=1,
+                status="planned",
+                brief={
+                    "objective": "检验因子",
+                    "steps": ["估计预测", "比较组合"],
+                    "assumptions": ["先形成信号再执行"],
+                },
+                messages=[
+                    {"content": "研究动量", "role": "user"},
+                    {"content": "方案已生成", "role": "assistant"},
+                ],
+            )
+            rendered = json.dumps(
+                studio_views.conversation(service, study, {}),
+                cls=PlotlyJSONEncoder,
+                ensure_ascii=False,
+            )
+            for content in [
+                "继续研究",
+                "运行这份方案",
+                "检验因子",
+                "先形成信号再执行",
+                "估计预测",
+                "研究动量",
+            ]:
+                self.assertIn(content, rendered)
 
     def test_backtest_selection_excludes_comparison_tables(self) -> None:
         run = {
@@ -87,21 +90,55 @@ class ResearchInterfaceTest(unittest.TestCase):
         )
         self.assertEqual(screen["test-node"].value, "benchmark")
 
-    def test_score_can_branch_into_rule_based_targets(self) -> None:
-        plan = append_branch(example_plan(), "momentum", "score")
-        rules, ledger, _ = plan["nodes"][-3:]
-        self.assertEqual(rules["tool"], "strategy")
-        self.assertEqual(rules["inputs"], {"prices": "market", "score": "momentum"})
-        self.assertEqual(ledger["inputs"]["weights"], rules["id"])
-        run = {"plan": plan, "artifacts": {rules["id"]: ["weights", "decisions", "diagnostics"]}}
-        screen = views.node_screen(
-            run,
-            "alloc",
-            "组合",
-            "weights",
-            preferred=rules["id"],
+    def test_comparison_surfaces_both_factor_versions_and_environment_change(self) -> None:
+        previous = {
+            "run_id": "one",
+            "code_sha256": "version_a",
+            "plan": {"nodes": [{"id": "ic", "tool": "evaluate"}]},
+            "metrics": {"ic": [{"mean_rank_ic": 0.01}]},
+        }
+        current = {
+            **previous,
+            "run_id": "two",
+            "code_sha256": "version_b",
+            "metrics": {"ic": [{"mean_rank_ic": -0.02}]},
+        }
+        content = json.dumps(
+            studio_views.version_results(previous, current),
+            cls=PlotlyJSONEncoder,
+            ensure_ascii=False,
         )
-        self.assertEqual(screen["alloc-node"].value, rules["id"])
+        for expected in ("上一版", "当前版", "计算实现", "0.01", "-0.02"):
+            self.assertIn(expected, content)
+
+    def test_planned_sorting_and_market_scope_are_visible(self) -> None:
+        plan = {
+            "plan": example_plan(),
+            "market_request": {"symbols": ["600036.SH", "600519.SH"]},
+            "brief": {"ranking_rules": ["市净率由低至高排序"]},
+            "start": "2024-01-02",
+            "end": "2024-12-31",
+        }
+        panel = studio_views.plan_panel(plan)
+        visible = next(
+            item for item in panel.children if getattr(item, "className", None) == "plan-checks"
+        )
+        rendered = json.dumps(visible, cls=PlotlyJSONEncoder, ensure_ascii=False)
+        for expected in ("市净率由低至高排序", "600036.SH", "2024-12-31"):
+            self.assertIn(expected, rendered)
+
+    def test_record_links_pin_session_or_experiment(self) -> None:
+        row = {
+            "updated_at": "2026-12-02T10:00:00Z",
+            "status": "completed",
+            "name": "往期实验",
+            "run_id": "abc",
+        }
+        result, session = studio_views.history_rows(
+            [row, {**row, "session_id": "def", "title": "对话"}]
+        )
+        self.assertEqual(result.href, "/results?run=abc")
+        self.assertEqual(session.href, "/?session=def")
 
     def test_pages_and_catalog_share_one_http_server(self) -> None:
         with TemporaryDirectory() as home:

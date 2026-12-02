@@ -1,0 +1,38 @@
+{
+  "title": "接入股票因子",
+  "description": "从开源因子库获取真实股票的按日因子值，接入因子评估、研究组合或择时。",
+  "version": "1.0.0",
+  "bindings": {},
+  "options": {
+    "type": "object",
+    "properties": {
+      "provider": {
+        "type": "string",
+        "minLength": 1
+      },
+      "name": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "provider",
+      "name"
+    ]
+  },
+  "nodes": [
+    {
+      "id": "feature",
+      "tool": "factor",
+      "inputs": {
+        "prices": "market"
+      },
+      "params": {
+        "provider": "$option.provider",
+        "name": "$option.name"
+      }
+    }
+  ],
+  "output": "feature"
+}

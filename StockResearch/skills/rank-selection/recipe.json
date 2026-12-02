@@ -1,0 +1,69 @@
+{
+  "title": "按因子排名选股",
+  "description": "按已有因子打分选取前 K 只股票，按指定频率等权或按正分数比例配置。",
+  "version": "1.0.0",
+  "bindings": {
+    "score": "signal"
+  },
+  "options": {
+    "type": "object",
+    "properties": {
+      "mode": {
+        "type": "string",
+        "default": "equal",
+        "enum": [
+          "equal",
+          "proportional"
+        ]
+      },
+      "frequency": {
+        "type": "string",
+        "default": "weekly",
+        "enum": [
+          "weekly",
+          "monthly",
+          "daily"
+        ]
+      },
+      "top_k": {
+        "type": "integer",
+        "default": 4,
+        "minimum": 1,
+        "maximum": 1000
+      },
+      "max_weight": {
+        "type": "number",
+        "default": 0.25,
+        "exclusiveMinimum": 0,
+        "maximum": 1
+      },
+      "direction": {
+        "type": "string",
+        "default": "descending",
+        "enum": [
+          "descending",
+          "ascending"
+        ]
+      }
+    },
+    "additionalProperties": false
+  },
+  "nodes": [
+    {
+      "id": "weights",
+      "tool": "strategy",
+      "inputs": {
+        "prices": "market",
+        "score": "$input.score"
+      },
+      "params": {
+        "mode": "$option.mode",
+        "frequency": "$option.frequency",
+        "top_k": "$option.top_k",
+        "max_weight": "$option.max_weight",
+        "direction": "$option.direction"
+      }
+    }
+  ],
+  "output": "weights"
+}

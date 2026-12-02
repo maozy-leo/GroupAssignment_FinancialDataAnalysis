@@ -7,9 +7,11 @@ import json
 import os
 import sqlite3
 import uuid
+from collections.abc import Callable
 from contextlib import closing
 from copy import deepcopy
 from datetime import date, datetime, timezone
+from functools import cached_property
 from importlib.metadata import version
 from pathlib import Path
 from typing import Any
@@ -19,8 +21,11 @@ import pandas as pd
 
 from . import agent, engine
 from .examples import example_plan
+from .factor_inputs import bind_factors
+from .factors import FactorStore
 from .market import StockMarket
 from .research_schema import ordered_nodes
+from .studio import ResearchStudio
 
 
 ROOT = Path(__file__).resolve().parent
@@ -62,6 +67,10 @@ def _code_signature() -> str:
         "engine",
         "execution",
         "expressions",
+        "factor_inputs",
+        "factor_optimizer",
+        "factor_sources",
+        "factors",
         "market",
         "research_schema",
         "signals",
@@ -97,6 +106,52 @@ class ResearchService:
 
     def _connect(self) -> sqlite3.Connection:
         return sqlite3.connect(self.database, isolation_level=None, timeout=25)
+
+    @cached_property
+    def factors(self) -> FactorStore:
+        """Open a factor store bound to this workspace's stock market."""
+        return FactorStore(self.market)
+
+    def factor_catalog(self) -> list[dict]:
+        """Return selectable factor keys, source, acquisition method and units."""
+        return self.factors.catalog()
+
+    def factor_snapshots(self, snapshot_id: str | None = None) -> list[dict]:
+        """List immutable factor vintages, optionally limited to one market version."""
+        return self.factors.snapshots(snapshot_id)
+
+    def acquire_factors(
+        self,
+        snapshot_id: str,
+        provider: str,
+        names: list[str],
+    ) -> dict:
+        """Fetch or calculate specific factors and publish them atomically.
+
+        Args:
+            snapshot_id: Market vintage defining universe and observation dates.
+            provider: Provider identifier from the factor catalog.
+            names: Provider-local names or fully qualified factor keys.
+
+        Returns:
+            Published factor snapshot manifest including coverage and provenance.
+        """
+        if (
+            not names
+            or not isinstance(names, list)
+            or not all(isinstance(key, str) for key in names)
+        ):
+            raise ValueError("请选择至少一个有效的因子名称。")
+        keys = [name if "." in name else f"{provider}.{name}" for name in names]
+        if any(key.split(".")[0] != provider for key in keys):
+            raise ValueError("请求的因子与供应方不一致。")
+        vintage = self.factors.materialize(snapshot_id, keys)
+        return self.factors.describe(vintage)
+
+    def factor_values(self, factor_snapshot_id: str, factor_key: str) -> pd.DataFrame:
+        """Read the selected vintage as a [trading dates, stock symbols] panel."""
+        market_id = self.factors.describe(factor_snapshot_id)["market_snapshot_id"]
+        return self.factors.panel(factor_snapshot_id, factor_key, market_id)
 
     def universe(self) -> list[dict]:
         """Return stock codes and display names for market selection."""
@@ -219,6 +274,7 @@ class ResearchService:
             end,
             parent_run_id=parent_run_id,
             _holdout=True,
+            _factor_bindings=parent.get("factor_bindings", {}),
         )
 
     def _plan_key(
@@ -228,6 +284,139 @@ class ResearchService:
         dates: tuple[str, str],
     ) -> str:
         return _digest([plan, snapshot_id, *dates])
+
+    @cached_property
+    def studio(self) -> ResearchStudio:
+        """Return the workbench's persistent dialogue coordinator."""
+        return ResearchStudio(self)
+
+    def new_session(self, title: str | None = None, run_id: str | None = None) -> dict:
+        """Start a conversation or continue from a recorded experiment."""
+        return self.studio.new(title, run_id)
+
+    def sessions(self, limit: int = 60) -> list[dict]:
+        """List recent research conversations."""
+        return self.studio.history(limit)
+
+    def session(self, session_id: str) -> dict:
+        """Load messages, scope, current plan, and published revisions."""
+        return self.studio.get(session_id)
+
+    def respond(
+        self,
+        session_id: str,
+        prompt: str,
+        snapshot_id: str | None = None,
+        start: str | None = None,
+        end: str | None = None,
+        factor_pins: dict[str, str] | None = None,
+    ) -> dict:
+        """Ask the online Agent for a new plan, a revision or an evidence-backed answer."""
+        return self.studio.respond(
+            session_id,
+            prompt,
+            snapshot_id,
+            start,
+            end,
+            factor_pins=factor_pins,
+        )
+
+    def execute_session(self, session_id: str) -> dict:
+        """Execute the current revision and return the conversation with its published run."""
+        return self.studio.execute(session_id)
+
+    def validate(self, plan: dict) -> None:
+        """Validate registered tool parameters, graph connections and provider factor keys."""
+        nodes = ordered_nodes(plan)
+        required = {
+            f"{n['params']['provider']}.{n['params']['name']}"
+            for n in nodes
+            if n["tool"] == "factor"
+        }
+        if required:
+            unknown = required - {item["factor_key"] for item in self.factor_catalog()}
+            if unknown:
+                raise ValueError(f"当前因子目录找不到 {', '.join(sorted(unknown))}。")
+
+    def _research_context(
+        self,
+        snapshot_id: str | None,
+        start: str,
+        end: str,
+        plan: dict | None,
+        parent_run_id: str | None,
+    ) -> tuple[dict, Callable | None]:
+        """Scope planner data and table queries to the selected market and prior experiment."""
+        _window(start, end)
+        context = {
+            "start": start,
+            "end": end,
+            "snapshot": self.snapshot(snapshot_id) if snapshot_id else {},
+            "current_plan": plan,
+            "factor_catalog": self.factor_catalog(),
+        }
+        if not parent_run_id:
+            return context, None
+        parent = self.get_run(parent_run_id)
+        context["parent"] = {
+            key: parent.get(key)
+            for key in ("run_id", "plan", "metrics", "artifacts", "snapshot_id", "start", "end")
+        }
+        context["parent"]["columns"] = {
+            node: {key: table["columns"] for key, table in tables.items()}
+            for node, tables in parent["tables"].items()
+        }
+
+        def query(
+            node_id: str,
+            table: str,
+            rows: int,
+            *,
+            order_by: str | None = None,
+            descending: bool = False,
+            start: str | None = None,
+            end: str | None = None,
+        ) -> dict:
+            if not isinstance(rows, int) or not 1 <= rows <= 12:
+                raise ValueError("证据查询可读取 1 至 12 行。")
+            path, spec = self._table_source(parent_run_id, node_id, table)
+            if order_by and order_by not in spec["columns"]:
+                raise ValueError(f"未知列 {order_by}，请查阅父实验字段。")
+            clauses = []
+            parameters = []
+            for operator, bound in ((">=", start), ("<=", end)):
+                if bound:
+                    if "date" not in spec["columns"]:
+                        raise ValueError("这张结果表没有 date 字段。")
+                    clauses.append(f' "date" {operator} ?')
+                    parameters.append(date.fromisoformat(bound))
+            condition = " WHERE " + " AND ".join(clauses) if clauses else ""
+            order = (
+                "rowid DESC"
+                if not order_by
+                else '"'
+                + order_by.replace('"', '""')
+                + '"'
+                + (" DESC" if descending else " ASC")
+                + " NULLS LAST, rowid"
+            )
+            with duckdb.connect(str(path), read_only=True) as db:
+                total = db.execute(
+                    f"SELECT COUNT(*) FROM {spec['physical']}{condition}", parameters
+                ).fetchone()[0]
+                frame = db.execute(
+                    f"SELECT * FROM {spec['physical']}{condition} ORDER BY {order} LIMIT ?",
+                    [*parameters, rows],
+                ).df()
+            if not order_by:
+                frame = frame.iloc[::-1]
+            return {
+                "total": total,
+                "rows": json.loads(frame.to_json(orient="records", date_format="iso")),
+            }
+
+        context["query_artifact"] = query
+        return context, query
 
     def suggest(
         self,
@@ -251,40 +440,18 @@ class ResearchService:
         Returns:
             Editable graph. The planning trace is persisted before returning.
         """
-        _window(start, end)
-        coverage = self.snapshot(snapshot_id)
-        context = {"start": start, "end": end, "snapshot": coverage, "current_plan": current_plan}
-        reader = None
-        if parent_run_id:
-            parent = self.get_run(parent_run_id)
-            context["parent"] = {
-                key: parent.get(key)
-                for key in ("run_id", "plan", "metrics", "artifacts", "snapshot_id", "start", "end")
-            }
-
-            def reader(node_id: str, table: str, rows: int) -> dict:
-                """Read only published rows from the specific parent in scope."""
-                metadata = parent["tables"].get(node_id, {}).get(table)
-                if metadata is None:
-                    raise ValueError("父实验中找不到此节点结果表。")
-                offset = max(0, metadata["rows"] - rows)
-                page, total = self.table_page(
-                    parent["run_id"],
-                    node_id,
-                    table,
-                    rows,
-                    offset,
-                )
-                return {
-                    "total": total,
-                    "rows": json.loads(page.to_json(orient="records", date_format="iso")),
-                }
-
+        context, reader = self._research_context(
+            snapshot_id,
+            start,
+            end,
+            current_plan,
+            parent_run_id,
+        )
         proposal = agent.propose(
             prompt,
             context,
             self.catalog(),
-            engine.validate_plan,
+            self.validate,
             read_artifact=reader,
         )
         record = {
@@ -323,6 +490,9 @@ class ResearchService:
         parent_run_id: str | None = None,
         *,
         _holdout: bool = False,
+        _factor_bindings: dict | None = None,
+        _run_id: str | None = None,
+        _origin: dict | None = None,
     ) -> str:
         """Execute a composed research graph and publish its result tables atomically.
 
@@ -344,11 +514,12 @@ class ResearchService:
         info = self.snapshot(snapshot_id)
         if start < info["requested_start"] or end > info["requested_end"]:
             raise ValueError("研究区间超出所选快照的请求范围，请选择已覆盖的日期或刷新行情。")
-        if parent_run_id:
-            self.get_run(parent_run_id)
-        run_id = uuid.uuid4().hex
+        parent = self.get_run(parent_run_id) if parent_run_id else None
+        run_id = _run_id or uuid.uuid4().hex
         plan = deepcopy(plan)
-        proposal = self._proposal(plan, snapshot_id, (start, end))
+        proposal = (
+            _origin if _origin is not None else self._proposal(plan, snapshot_id, (start, end))
+        )
         state = {
             "run_id": run_id,
             "name": plan["name"],
@@ -368,6 +539,7 @@ class ResearchService:
             "resolved_nodes": resolved_nodes,
             "plan_sha256": _digest(plan),
             "artifacts": {},
+            "factor_bindings": {},
             "tables": {},
             "metrics": {},
             "log": [],
@@ -397,6 +569,27 @@ class ResearchService:
                         "UPDATE experiments SET record=? WHERE run_id=?", (_json(state), run_id)
                     )
 
+            factors = [node for node in resolved_nodes if node["tool"] == "factor"]
+            panels = {}
+            if factors:
+                record_node("读取因子快照")
+                if parent and parent["snapshot_id"] == snapshot_id and _factor_bindings is None:
+                    inherited = {
+                        item["factor_key"]: item["factor_snapshot_id"]
+                        for item in parent.get("factor_bindings", {}).values()
+                    }
+                    factors = deepcopy(factors)
+                    for node in factors:
+                        params = node["params"]
+                        key = f"{params['provider']}.{params['name']}"
+                        if key in inherited:
+                            params.setdefault("factor_snapshot_id", inherited[key])
+                panels, state["factor_bindings"] = bind_factors(
+                    self.factors,
+                    snapshot_id,
+                    factors,
+                    _factor_bindings,
+                )
             frames = engine.execute_plan(
                 {"name": plan["name"], "nodes": resolved_nodes},
                 prices,
@@ -404,6 +597,7 @@ class ResearchService:
                 end,
                 bars=self.market.bars(snapshot_id),
                 on_node=record_node,
+                factor_panels=panels,
             )
             self._publish(state, frames)
             state["status"] = "completed"

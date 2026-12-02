@@ -8,8 +8,6 @@ import hashlib
 import json
 import os
 import re
-import subprocess
-import sys
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from threading import RLock
@@ -19,6 +17,8 @@ from zoneinfo import ZoneInfo
 import duckdb
 import numpy as np
 import pandas as pd
+
+from .provider_session import ProviderError, fetch_baostock
 
 
 DEFAULT_DB = Path(__file__).resolve().parent / "runtime" / "market.duckdb"
@@ -113,27 +113,14 @@ def _requested_range(start: str, end: str) -> tuple[str, str]:
 
 def _download(symbols: list[str], start: str, end: str) -> dict[str, Any]:
     """Isolate the provider SDK's process-global socket and enforce a total deadline."""
-    payload = json.dumps({"symbols": symbols, "start": start, "end": end})
     try:
-        process = subprocess.run(
-            [sys.executable, "-m", "StockResearch.baostock_feed"],
-            cwd=Path(__file__).resolve().parents[1],
-            input=payload,
-            text=True,
-            capture_output=True,
-            timeout=min(1200, 55 + 16 * len(symbols)),
-            check=False,
+        return fetch_baostock(
+            "baostock_feed",
+            {"symbols": symbols, "start": start, "end": end},
+            min(1200, 55 + 16 * len(symbols)),
         )
-    except subprocess.TimeoutExpired as error:
-        raise MarketError("BaoStock 超时，请检查网络后重新刷新。") from error
-    if process.returncode:
-        lines = process.stderr.strip().splitlines()
-        detail = lines[-1] if lines else f"exit {process.returncode}"
-        raise MarketError(f"BaoStock 刷新未完成。{detail}")
-    try:
-        return json.loads(process.stdout)
-    except json.JSONDecodeError as error:
-        raise MarketError("BaoStock 返回的数据不能解码。") from error
+    except ProviderError as error:
+        raise MarketError(str(error)) from error
 
 
 def _check_quotes(bars: pd.DataFrame) -> None:

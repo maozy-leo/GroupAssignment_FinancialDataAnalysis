@@ -13,6 +13,8 @@ from plotly.subplots import make_subplots
 COLORS = ("#00796f", "#ef8051", "#547eb6", "#9980b1", "#7a9945", "#dbab46", "#5e9aa6", "#a96170")
 TOOL_LABELS = {
     "signal": "信号估计",
+    "factor": "因子快照",
+    "optimize_factors": "因子组合优化",
     "learn": "滚动学习",
     "expression": "因子表达式",
     "evaluate": "信号评估",

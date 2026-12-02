@@ -1,15 +1,11 @@
-# 衡序研究 · A 股量化研究 Agent
+# Quant Lab · A 股量化研究
 
-当前开发入口为 **StockResearch**。在工作台用自然语言或节点编辑器定义因子和预测，把结果接入组合优化，在同一份真实股票行情上回测、比较并派生新实验。
+在研究台提出假设、与 Agent 修改方案，再用真实行情和因子快照执行研究。每个结果可以追溯到数据、技能、参数和成交账本。
 
-[启动与使用](StockResearch/README.md) · [系统设计与接口](StockResearch/DESIGN.md) · [量化计算口径](StockResearch/METHODOLOGY.md)
+[使用指南](StockResearch/README.md) · [系统设计与接口](StockResearch/DESIGN.md) · [金融计算口径](StockResearch/METHODOLOGY.md)
 
 <details>
-<summary>查看仓库早期课程项目和历史文档</summary>
-
-## Financial Data Analysis Group Assignment
-
-期末项目为可本地运行的量化研究 Agent，包含组合优化、策略回测、波动预测和股债综合实验。[启动与使用](FinalProject/README.md) · [实证报告](FinalProject/项目报告.md) · [系统设计](docs/期末量化研究Agent系统设计.md)
+<summary>早期独立课程作业 Assignment 1</summary>
 
 本仓库为 2026 年秋《金融数据分析导论》第 12 小组作业项目。Assignment 1 研究中国权益市场、固定收益及股债配置，包含数据库快照、分析代码、回测结果、Markdown 报告和交互式 HTML 展示。
 

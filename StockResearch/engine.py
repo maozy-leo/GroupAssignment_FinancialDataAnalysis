@@ -61,6 +61,7 @@ class _Run:
     bars: pd.DataFrame | None
     start: str
     opening: pd.DataFrame | None
+    factor_panels: dict[str, pd.DataFrame] = field(default_factory=dict)
     panels: dict[str, pd.DataFrame] = field(default_factory=dict)
     results: dict[str, dict[str, pd.DataFrame]] = field(default_factory=dict)
     market: ExecutionMarket | None = None
@@ -68,8 +69,36 @@ class _Run:
     def step(self, node: dict) -> None:
         tool, params, inputs, name = node["tool"], node["params"], node["inputs"], node["id"]
         tables: dict[str, pd.DataFrame] = {}
-        if tool in {"signal", "expression", "transform", "combine", "learn"}:
-            if tool == "learn":
+        if tool in {
+            "signal",
+            "expression",
+            "transform",
+            "combine",
+            "learn",
+            "factor",
+            "optimize_factors",
+        }:
+            if tool == "optimize_factors":
+                from .factor_optimizer import fit_factor_blend
+
+                features = {
+                    parent: self.panels[parent]
+                    for port, parent in sorted(inputs.items())
+                    if port.startswith("factor_")
+                }
+                panel, tables = fit_factor_blend(
+                    self.prices,
+                    self.opening,
+                    features,
+                    params,
+                )
+            elif tool == "factor":
+                if name not in self.factor_panels:
+                    raise ValueError("需要已绑定到当前行情快照的因子数据。")
+                panel = (
+                    self.factor_panels[name].reindex_like(self.prices).where(self.prices.notna())
+                )
+            elif tool == "learn":
                 from .supervised import fit_forecasts
 
                 features = {
@@ -153,6 +182,7 @@ def execute_plan(
     end: str,
     bars: pd.DataFrame | None = None,
     on_node: Callable[[str], None] | None = None,
+    factor_panels: dict[str, pd.DataFrame] | None = None,
 ) -> dict[str, dict[str, pd.DataFrame]]:
     """Execute an equity DAG with causal signals and a dated, self-financing ledger.
 
@@ -165,6 +195,7 @@ def execute_plan(
         bars: Same-vintage long-form raw bars from StockMarket.bars. Required for ledger
             and volume signal nodes; optional for pure close-based analysis.
         on_node: Optional progress callback receiving the ID being executed.
+        factor_panels: Pinned factor input per node, each [sessions, stocks].
 
     Returns:
         For every graph node a mapping of output table names to data frames. Dates
@@ -226,6 +257,7 @@ def execute_plan(
         bars,
         start_at.date().isoformat(),
         opening,
+        factor_panels or {},
     )
     for node in ordered:
         if on_node is not None:

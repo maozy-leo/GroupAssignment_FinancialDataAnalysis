@@ -1,12 +1,19 @@
-# 衡序研究 · 股票量化工作台
+# Quant Lab · A 股量化研究
 
-在工作台里提出一个研究问题，DeepSeek 可以查看股票池和父实验结果，选择工具，提交一张可编辑的研究图。每个节点都有参数、上游输入和可导出的结果表。组合净值、风险贡献、模型训练记录和模拟成交都能追溯到同一行情版本。
+在研究台直接提问。Quant Lab 会把问题整理成一份可修改的方案，读取需要的行情和因子，执行后保留净值、持仓、成交以及逐股信号。每次修改形成一个新的实验版本，同一会话可以回看原来的结果。
 
-![组合配置页，可按决策日查看目标权重、组合净值和风险贡献](demo/组合配置.png)
+![Quant Lab 研究工作台](demo/QuantLab研究工作台.png)
 
-## 启动
+## 开始一次研究
 
-在仓库根目录使用 Python 3.11 或更高版本。已有上层虚拟环境可直接使用 `source ../.venv/bin/activate`。新环境使用以下命令。
+1. **提出问题。** 例如「从 2022 年至 2024 年，用低市净率与 20 日动量选股票，每月选三只，与相同成本的等权组合比较」。也可以直接指定沪深股票代码。
+2. **检查方案。** 页面列出股票池、研究区间、关键假设和步骤。可以先追问「动量方向怎么处理」，或要求「单只股票最多占 25%」。调整到满意后点击执行。
+3. **查看结果。** 执行器复用相符的行情和因子版本。缺少数据时会按方案获取。结果显示实际覆盖区间、扣费后的收益、回撤和对照，可继续查看组合权重、个股成交与因子值。
+4. **继续迭代。** 在同一会话问「最大回撤发生在哪天，当时持有哪些股票」，或「其余不变，把选股数改成四只」。前者可引用已有结果表回答，后者生成下一版待执行方案。历史研究也可以作为新会话的起点。
+
+## 本地运行
+
+从仓库根目录使用 Python 3.11。已有上层虚拟环境时可直接激活 `source ../.venv/bin/activate`。新环境执行以下命令。
 
 ```bash
 python3.11 -m venv .venv
@@ -15,50 +22,41 @@ python -m pip install -r StockResearch/requirements.txt
 python -m StockResearch.app --port 8050
 ```
 
-打开 [本地工作台](http://127.0.0.1:8050)。首次使用先在「股票数据」输入沪深 A 股代码与起止日期，点击刷新。系统向 BaoStock 下载日线、股票基础信息和交易日历。刷新完成后，在「研究工作区」选择快照，并预留模型所需的预热历史。
+打开 [Quant Lab](http://127.0.0.1:8050)。仓库根目录或其上一级目录的 `.env` 支持 `OPENAI_BASE_URL=https://api.deepseek.com`、`OPENAI_API_KEY` 和可选的 `DEEPSEEK_MODEL`。系统环境变量优先。模型运行于 DeepSeek，发问时服务端发送这次会话所需的上下文；询问已完成实验时，Agent 可以读取所选实验中有关的结果行。[配置示例](.env.example)
 
-在线研究 Agent 从仓库根目录或上一级目录的 `.env` 读取 `OPENAI_BASE_URL=https://api.deepseek.com`、`OPENAI_API_KEY` 和可选 `DEEPSEEK_MODEL`。系统环境变量优先。示例配置见 [.env.example](.env.example)。密钥只在服务端读取。
+## 数据、技能与执行
 
-## 从假设到实验
+| 入口 | 研究用途 |
+| --- | --- |
+| 开源因子库 | BaoStock 提供五项逐日估值或换手观测。16 个 Qlib Alpha158 特征按公开定义计算，三项技术指标使用 `ta` 原生实现。查询目录可查看单位、方向和来源。[因子口径](FACTORS.md) |
+| 研究技能 | 每个技能包包含一份 `SKILL.md` 和一份版本化配方。Agent 发现技能、选择参数并组合节点，可以替换单一因子或模型。[技能目录](skills/) |
+| 固定量化模块 | 时序估计、滚动监督学习、因子计算、滚动因子权重优化、受限股票组合优化、次日开盘成交和绩效计算由 Python 代码执行。目标权重和实际持仓分别保存。[计算方法](METHODOLOGY.md) |
+| 外部客户端 | 会话、因子和实验可通过本地 HTTP JSON 或命令行访问，前端和外部工具使用同一个服务。[接口与设计](DESIGN.md) |
 
-1. **提出问题。** 例如「对八只股票，分别按二十日动量和短期波动排名。用过去一百二十六个交易日训练梯度提升树预测五日收益，每二十一日重新训练。把预测给月度均值方差组合，用 EWMA 估计风险，单股最多 30%，并与同费率月度等权比较。」
-2. **检查设计。** Agent 返回研究图后，可以打开节点编辑器修改因子公式、模型参数或上游连接。预期收益的单位会改变优化结果，排名信号使用 `alpha_mode=rank`，已年化的收益预测可选 `annual_return`。确认后运行。
-3. **解释结果。** 在「预测与信号」查看特征、训练时点和 Rank IC；在「组合配置」查看每次调仓的权重、风险贡献、样本净值与估计前沿；在「策略回测」核对订单、成交、费用和现金。切换页面会保留当前实验。
-4. **继续研究。** 从信号页派生组合，或让 Agent 读取父实验、只修改一处假设。可以在相同区间比较若干参数，也可以锁定计划，在父实验结束后的新区间重新建仓和评估。后者保留过往观测用于预热，原实验的净值与仓位保留在父账本。
+默认行情库为 `StockResearch/runtime/market.duckdb`，因子库为同目录下的 `factors.duckdb`；会话、方案与实验清单保存在 `experiments.sqlite3`，每次实验的完整结果在 `experiments/<run_id>/results.duckdb`。可用 `STOCK_RESEARCH_HOME` 改变存储目录。
 
-### 一个可重放的在线实验
-
-这份[研究图 JSON](demo/滚动股票预测与趋势过滤.json)来自在线 DeepSeek。Agent 先读取父实验的持仓权重，再保留原有的两个排名特征和滚动梯度提升模型，接入 60 日均线条件。每周从符合条件的股票中选择最多四只，单股上限 25%。原有的等权账本和五日 Rank IC 检验也保留在图中。
-
-在 2026-12-02 获取的八股快照 `bs_a2b80c94203fd8a4f3f535e7` 上，2022-01-04 至 2024-12-31 的策略与等权基准累计收益分别为 0.70% 和 5.64%。保持研究图、行情版本与计算实现不变，从 2025-01-02 重新建仓，到 2026-12-02 的 464 个交易日内，策略与基准分别为 −11.96% 和 6.02%，模拟成交 237 和 69 笔。两段账本均已按日核对现金、股票市值和费用。行情供应商后续修订会产生不同指纹，复核这些数字需要同一快照。
-
-## 命令行与接口
-
-以下命令在仓库根目录执行，`SNAPSHOT_ID` 和 `RUN_ID` 分别替换为刷新与运行返回的标识。
+## 命令行示例
 
 ```bash
-python -m StockResearch.cli refresh --symbols 600036.SH 600519.SH 000858.SZ 000333.SZ 601318.SH 000651.SZ 600276.SH 600887.SH --start 2020-01-01 --end 2026-12-02
-python -m StockResearch.cli snapshots
-python -m StockResearch.cli catalog
-python -m StockResearch.cli plan --snapshot SNAPSHOT_ID --start 2022-01-04 --end 2024-12-31 --prompt '用滚动CAPM估计年化收益，构造上限30%的月度组合，对比相同成本的等权组合' --output plan.json
-python -m StockResearch.cli run --snapshot SNAPSHOT_ID --start 2022-01-04 --end 2024-12-31 --graph plan.json
+python -m StockResearch.cli new --title '低估值与动量'
+python -m StockResearch.cli ask SESSION_ID '在 2024 年对招商银行、贵州茅台、五粮液做低市净率组合，按月选两股，与等权比较'
+python -m StockResearch.cli execute SESSION_ID
+python -m StockResearch.cli ask SESSION_ID '引用成交或绩效记录，解释策略与基准的差异'
+python -m StockResearch.cli session SESSION_ID
+
+python -m StockResearch.cli factor-catalog
+python -m StockResearch.cli fetch-factors --snapshot SNAPSHOT_ID --provider baostock pb_mrq pe_ttm
+python -m StockResearch.cli skills
 python -m StockResearch.cli holdout RUN_ID --start 2025-01-02 --end 2026-12-02
-python -m StockResearch.cli history
 python -m StockResearch.cli export RUN_ID NODE_ID nav nav.csv
 ```
 
-HTTP 客户端可从 [工具目录](http://127.0.0.1:8050/api/v1/catalog) 获取参数 JSON Schema 和端口类型；实验清单记录每个节点的输出表名和字段。服务与命令行共用同一套计算实现。请求结构、数据协议与开源设计参考见[系统设计](DESIGN.md)。
-
-## 存储和验证
-
-默认目录为 `StockResearch/runtime/`。可在启动前设置 `STOCK_RESEARCH_HOME` 指向独立目录。行情写入 `market.duckdb`，实验与在线规划记录写入 `experiments.sqlite3`，每个实验在自己的目录中发布 `results.duckdb`。新下载的日线若有修订会产生新的行情版本。新环境需要联网获取行情，历史实验与市场数据均留在本机。
+## 验证与研究边界
 
 ```bash
 python -m unittest discover -s StockResearch/tests -v
 ```
 
-真实行情集成测试使用已下载的股票快照。测试完整覆盖需要上述范围和股票，空目录会报告跳过对应测试。单元测试另外检查可手算的边界，例如费用、标签到期时间与未来数据截断。
+测试覆盖股票行情、因子版本、估值和费用、未来数据截断、滚动训练、技能组合、研究会话与前端交互。真实市场集成测试会在没有合适快照时报告跳过。可从数据中心获取八股股票池 2020 至 2026 年的行情以运行完整测试。
 
-## 研究口径
-
-当前接入的是沪深普通 A 股日线。自选股票池的结果受选股和存续偏差影响。前复权价格用于信号与收益估计，原始价格用于模拟成交。复权序列可以随后续公司行为重算，跨股票比较绝对历史复权价时应考虑这一影响。回测使用日线近似开盘成交，分红送转按等值再投资近似。这里的净值代表历史研究口径，成交队列、逐笔冲击、实际分红到账和券商资产对账需要更细的数据。模型和成交规则见[计算方法](METHODOLOGY.md)。
+当前支持沪深 A 股日线。自选股票池会带来选样和存续偏差。供应商历史数据可能被修订；内容指纹固定了本次取得的数值，更早时点能看到哪些历史版本取决于当时留存的快照。开盘成交与权益事件采用日线近似。跨实验比较时应核对股票池、评价区间、费率和因子快照。

@@ -16,8 +16,5 @@ __pycache__/
 *.duckdb.tmp
 *.log
 
-# Local research jobs and generated ledgers
-FinalProject/runs/
-
 # Independent, mutable stock market vintages and local research experiments
 StockResearch/runtime/
