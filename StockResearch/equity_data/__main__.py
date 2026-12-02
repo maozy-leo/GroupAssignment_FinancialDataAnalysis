@@ -103,6 +103,12 @@ def main() -> None:
         default=os.environ.get("STOCK_RESEARCH_HOME")
         or Path(__file__).resolve().parents[1] / "runtime",
     )
+    parser.add_argument(
+        "--lease-seconds",
+        type=float,
+        default=5,
+        help="BaoStock session slice, 2 to 30 seconds (default 5).",
+    )
     parser.add_argument("--start", default="2020-01-01")
     parser.add_argument(
         "--end", default=datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat()
@@ -131,7 +137,13 @@ def main() -> None:
 
         print(
             json.dumps(
-                fill_baostock_prices(store, args.start, args.end), ensure_ascii=False
+                fill_baostock_prices(
+                    store,
+                    args.start,
+                    args.end,
+                    lease_seconds=args.lease_seconds,
+                ),
+                ensure_ascii=False,
             )
         )
     elif args.action == "coverage":

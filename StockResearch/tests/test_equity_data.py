@@ -18,6 +18,7 @@ from StockResearch.equity_data.baostock_prices import (
     MissingWindow,
     _remaining,
     fetch_window,
+    fill_baostock_prices,
     missing_windows,
 )
 from StockResearch.equity_data.source import SourceDenied
@@ -268,6 +269,14 @@ class EquityDataTests(unittest.TestCase):
         self.assertEqual(fallback.close.iat[0], 59.11)
 
     def test_baostock_missing_window_is_strictly_bound_to_requested_dates(self) -> None:
+        for seconds in [1, 31, float("nan")]:
+            with self.assertRaisesRegex(ValueError, "lease_seconds"):
+                fill_baostock_prices(
+                    self.store,
+                    DAY,
+                    DAY,
+                    lease_seconds=seconds,
+                )
         stock = "002653.SZ"
         request = MissingWindow(stock, (DAY,))
         spanning = MissingWindow(stock, ("2026-12-01", DAY, "2026-12-03"))

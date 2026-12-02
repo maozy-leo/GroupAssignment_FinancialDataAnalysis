@@ -149,17 +149,26 @@ def _save_window(
         db.commit()
 
 
-def fill_baostock_prices(store: EquityStore, start: str, end: str) -> dict:
+def fill_baostock_prices(
+    store: EquityStore,
+    start: str,
+    end: str,
+    *,
+    lease_seconds: float = 5,
+) -> dict:
     """Fetch missing valuations' closes in bounded shared sessions, releasing the provider slot regularly.
 
     Args:
         store: Local warehouse with verified historical listings.
         start: Inclusive first date.
         end: Inclusive last date.
+        lease_seconds: Target SDK session slice in seconds, 2–30. An in-flight request finishes normally.
 
     Returns:
         Number of requested stock-days, windows and published actual closes for this invocation.
     """
+    if not 2 <= lease_seconds <= 30:
+        raise ValueError("lease_seconds 应在 2 到 30 秒之间。")
     plan = sorted(
         missing_windows(store, start, end),
         key=lambda window: len(window.days),
@@ -167,7 +176,10 @@ def fill_baostock_prices(store: EquityStore, start: str, end: str) -> dict:
     )
     queue = deque(plan)
     required = sum(len(window.days) for window in plan)
-    print(f"需核实 {len(plan)} 个窗口、{required} 个股票日。", flush=True)
+    print(
+        f"需核实 {len(plan)} 个窗口、{required} 个股票日，每次共享租约目标 {lease_seconds:g} 秒。",
+        flush=True,
+    )
     received = 0
     requested = 0
     old_timeout = socket.getdefaulttimeout()
@@ -182,7 +194,7 @@ def fill_baostock_prices(store: EquityStore, start: str, end: str) -> dict:
                         raise ValueError(f"已有 BaoStock 停止标记：{stop['message']}")
                 _login()
                 try:
-                    until = monotonic() + 5
+                    until = monotonic() + lease_seconds
                     while queue and monotonic() < until:
                         still_needed = _remaining(store, queue.popleft())
                         if not still_needed:
