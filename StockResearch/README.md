@@ -49,6 +49,8 @@ python -m StockResearch.warehouse_access status
 python -m StockResearch.warehouse_access audit --require-complete
 ```
 
+长时间导入可运行 `python -m StockResearch.warehouse_backfill`。它会等待正在写入的批次队列完成，接手续传并对暂时的网络故障退避重试。完成后逐股核对实表，将覆盖范围、因子缺失数与异常原因写入 `runtime/warehouse/audit.json`，审计通过后以状态码 0 退出。
+
 `sync` 默认单工作线程，所有本地 BaoStock 请求共用一把跨进程连接锁。每批行情、因子与完成标记同时提交，重启后跳过已完成的股票并重试失败标的。`status` 可在下载期间查询已入库行数和失败原因。`audit --require-complete` 核对清单、各股预期交易日、两表唯一键与因子有效值，未通过时返回非零退出码。加 `--per-symbol` 可查看逐股明细。
 
 服务运行后，`GET /api/v1/warehouse/status` 返回进度。`POST /api/v1/warehouse/snapshots` 接受 `{"symbols":["600036.SH"],"start":"2024-01-01","end":"2024-12-31"}` 并返回研究快照 ID。通过该快照读取因子可沿用仓库全历史的预热结果。Python 研究脚本也可调用 `MarketWarehouse.read(symbols, start, end, table="bars")` 或指定 `table="daily_factors"` 仅读取选定区间。[仓库接口](warehouse.py)
