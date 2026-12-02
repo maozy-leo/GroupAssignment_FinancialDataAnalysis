@@ -13,6 +13,7 @@ from plotly import graph_objects as go
 from .. import views
 from .api import register_api
 from .audit import AuditLog
+from .coverage import coverage as measure_coverage
 from .store import EquityStore
 from .query import CapitalResearch
 
@@ -38,6 +39,14 @@ def section(service: ResearchService, query: dict[str, str] | None = None) -> ht
             "东方财富股数以股计，市值以人民币元计。选择日期可对照 BaoStock 行情、估值和已归档的腾讯收盘股本与市值。"
         ),
         html.Div(id="equity-coverage"),
+        html.Details(
+            [
+                html.Summary("查看历史股本与市值可用率"),
+                html.Button("核算归档区间", id="equity-count-usable", className="btn secondary"),
+                dcc.Loading(html.Div(id="equity-usable", role="status")),
+            ],
+            className="catalog",
+        ),
         html.Div(
             [
                 views.field(
@@ -45,8 +54,7 @@ def section(service: ResearchService, query: dict[str, str] | None = None) -> ht
                     dcc.Input(
                         id="equity-date",
                         type="date",
-                        value=latest
-                        or datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat(),
+                        value=latest or datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat(),
                     ),
                 ),
                 views.field(
@@ -58,9 +66,7 @@ def section(service: ResearchService, query: dict[str, str] | None = None) -> ht
                         debounce=True,
                     ),
                 ),
-                html.Button(
-                    "运行跨来源校验", id="equity-audit", className="btn secondary"
-                ),
+                html.Button("运行跨来源校验", id="equity-audit", className="btn secondary"),
             ],
             className="parameter-grid",
         ),
@@ -176,9 +182,7 @@ def register(app: Dash, service: ResearchService) -> None:
     audits = AuditLog(store)
     register_api(app.server, store, audits)
 
-    @app.callback(
-        Output("equity-coverage", "children"), Input("hub-tick", "n_intervals")
-    )
+    @app.callback(Output("equity-coverage", "children"), Input("hub-tick", "n_intervals"))
     def coverage(_tick: int) -> html.Div:
         receipt = store.status()
         target = receipt["backfill"]
@@ -195,6 +199,51 @@ def register(app: Dash, service: ResearchService) -> None:
                 ("最近交易日", receipt["end"] or "—"),
             ]
         )
+
+    @app.callback(
+        Output("equity-usable", "children"),
+        Input("equity-count-usable", "n_clicks"),
+        prevent_initial_call=True,
+    )
+    def usable_coverage(_clicks: int) -> list:
+        """Measure the current source and disclosure coverage when requested by the reader."""
+        status = store.status()
+        if not status["start"]:
+            return [html.P("尚无已归档的股本交易日。")]
+        counts = measure_coverage(store, status["start"], status["end"])
+        expected = counts["expected_stock_days_on_examined_dates"]
+        figure = go.Figure()
+        for title, keys, color in (
+            ("日频原表", ("published_with_both_shares", "published_with_both_caps"), "#24645a"),
+            ("公告补充", ("disclosure_with_both_shares", "disclosure_with_both_caps"), "#8db3a3"),
+            ("缺失", ("remaining_both_shares", "remaining_both_caps"), "#be7c62"),
+        ):
+            figure.add_bar(
+                name=title,
+                x=[counts[key] for key in keys],
+                y=["股本", "市值"],
+                orientation="h",
+                marker_color=color,
+                hovertemplate=title + " · %{y}<br>%{x:,} 个股票日<extra></extra>",
+            )
+        figure.update_layout(
+            barmode="stack",
+            height=215,
+            margin={"l": 55, "r": 20, "t": 10, "b": 50},
+            legend={"orientation": "h"},
+            xaxis_title="股票日",
+        )
+        return [
+            html.P(
+                f"{status['start']} 至 {status['end']}，已核算 {counts['examined_sessions']:,}"
+                f" 个交易日，应有 {expected:,} 个股票日。股本和市值均要求总量、流通 A 股量两项齐备。"
+            ),
+            views.graph(figure),
+            html.P(
+                f"股本仍缺 {counts['remaining_both_shares']:,} 个股票日，"
+                f"市值仍缺 {counts['remaining_both_caps']:,} 个股票日。"
+            ),
+        ]
 
     @app.callback(
         Output("equity-quote", "children"),

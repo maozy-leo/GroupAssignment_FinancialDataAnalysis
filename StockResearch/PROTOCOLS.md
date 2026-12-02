@@ -30,6 +30,7 @@
 | `GET /market/brief`、`POST /market/brief` | 均使用查询参数 `?date=YYYY-MM-DD`。GET 读缓存，POST 让独立 Agent 用指定日的结构化证据生成简报。 |
 | `GET /market/stock-map` | 参数 `date,industry,search,order`。返回指定范围中可绘图股票、排序范围与覆盖，点击股票进入日线。 |
 | `GET /equity-data/status`、`GET /equity-data/observations` | 股本日频归档进度。查询传 `date` 或 `start,end`，支持重复 `symbol`、分页。`basis` 可选 `published` 或 `with_disclosures`。返回值附带单位、来源和股本口径。 |
+| `GET /equity-data/coverage` | 传 `start,end`。按已核查交易日统计两种股本、两种市值的原表数、有效公告补充数、缺口及原价来源重合数。 |
 | `GET /equity-data/export.csv` | 单股带来源的日序列 CSV。传 `symbol,start,end`，可选 `basis`。 |
 | `POST /equity-data/audits`、`GET /equity-data/audits`、`GET /equity-data/audits/<audit_id>` | 提交或读取指定交易日审计，明细保留每条规则的两方数值、容差与差异。 |
 | `POST /news/refresh`、`GET /news/reports`、`GET /news/reports/<id>` | 按 `symbol,days,sources` 提交一次真实检索并获取持久任务 ID。查询可回看市场或个股的不可变简报与引用。 |

@@ -16,6 +16,7 @@ from StockResearch.equity_data.audit import AuditLog
 from StockResearch.equity_data.coverage import coverage
 from StockResearch.equity_data.baostock_prices import (
     MissingWindow,
+    _remaining,
     fetch_window,
     missing_windows,
 )
@@ -269,6 +270,14 @@ class EquityDataTests(unittest.TestCase):
     def test_baostock_missing_window_is_strictly_bound_to_requested_dates(self) -> None:
         stock = "002653.SZ"
         request = MissingWindow(stock, (DAY,))
+        spanning = MissingWindow(stock, ("2026-12-01", DAY, "2026-12-03"))
+        self.assertEqual(
+            _remaining(self.store, spanning),
+            [
+                MissingWindow(stock, ("2026-12-01",)),
+                MissingWindow(stock, ("2026-12-03",)),
+            ],
+        )
         row = pd.DataFrame(
             [{"code": "sz.002653", "date": DAY, "close": "59.11", "adjustflag": "3"}]
         )
@@ -341,6 +350,12 @@ class EquityDataTests(unittest.TestCase):
         self.assertIn("002653.SZ", export.text)
         self.assertEqual(client.get(prefix + "/export.csv").status_code, 400)
         self.assertEqual(client.get(prefix + "/status").json["rows"], 3)
+        counts = client.get(
+            prefix + "/coverage", query_string={"start": DAY, "end": DAY}
+        )
+        self.assertEqual(counts.json["expected_stock_days_on_examined_dates"], 3)
+        self.assertEqual(counts.json["published_rows"], 3)
+        self.assertEqual(client.get(prefix + "/coverage").status_code, 400)
         page = client.get(
             prefix + "/observations", query_string={"date": DAY, "limit": 1}
         ).json

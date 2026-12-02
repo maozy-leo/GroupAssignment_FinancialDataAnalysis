@@ -6,6 +6,7 @@ from flask import Blueprint, Flask, Response, jsonify, request
 
 from .query import CapitalResearch, FIELDS
 from .audit import AuditLog
+from .coverage import coverage
 from .store import EquityStore
 
 
@@ -26,6 +27,12 @@ def register_api(server: Flask, store: EquityStore, audits: AuditLog) -> None:
     @api.get("/status")
     def status() -> Response:
         return jsonify(protocol=1, **store.status())
+
+    @api.get("/coverage")
+    def interval_coverage() -> Response:
+        start = request.args.get("start", "")
+        end = request.args.get("end", "")
+        return jsonify(protocol=1, **coverage(store, start, end))
 
     @api.get("/schema")
     def schema() -> Response:
@@ -66,9 +73,7 @@ def register_api(server: Flask, store: EquityStore, audits: AuditLog) -> None:
         return Response(
             frame.to_csv(index=False),
             mimetype="text/csv",
-            headers={
-                "Content-Disposition": f'attachment; filename="capital-{symbol}.csv"'
-            },
+            headers={"Content-Disposition": f'attachment; filename="capital-{symbol}.csv"'},
         )
 
     @api.post("/audits")

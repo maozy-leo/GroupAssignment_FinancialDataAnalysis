@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 import socket
-from time import sleep
+from time import monotonic, sleep
 
 import baostock as bs
 import pandas as pd
@@ -101,6 +102,53 @@ def fetch_window(window: MissingWindow) -> pd.DataFrame:
     ]
 
 
+def _remaining(store: EquityStore, window: MissingWindow) -> list[MissingWindow]:
+    """Split after any price the concurrent warehouse has since acquired; never request it again."""
+    available = available_closes(
+        store,
+        window.days[0],
+        window.days[-1],
+        [window.symbol],
+    )
+    known = set(available.date.dt.strftime("%Y-%m-%d"))
+    remaining = []
+    segment = []
+    for day in window.days:
+        if day in known:
+            if segment:
+                remaining.append(MissingWindow(window.symbol, tuple(segment)))
+                segment = []
+        else:
+            segment.append(day)
+    if segment:
+        remaining.append(MissingWindow(window.symbol, tuple(segment)))
+    return remaining
+
+
+def _save_window(
+    store: EquityStore, window: MissingWindow, frame: pd.DataFrame
+) -> None:
+    """Commit one terminal provider response and its actually observed closes together."""
+    with store.connect(write=True) as db:
+        db.begin()
+        if len(frame):
+            db.register("observed", frame)
+            db.execute(
+                "INSERT OR IGNORE INTO baostock_gap_prices BY NAME SELECT * FROM observed"
+            )
+        db.execute(
+            "INSERT OR REPLACE INTO baostock_price_checks VALUES(?,?,?,?,?,now())",
+            [
+                window.symbol,
+                window.days[0],
+                window.days[-1],
+                len(window.days),
+                len(frame),
+            ],
+        )
+        db.commit()
+
+
 def fill_baostock_prices(store: EquityStore, start: str, end: str) -> dict:
     """Fetch missing valuations' closes in bounded shared sessions, releasing the provider slot regularly.
 
@@ -112,14 +160,20 @@ def fill_baostock_prices(store: EquityStore, start: str, end: str) -> dict:
     Returns:
         Number of requested stock-days, windows and published actual closes for this invocation.
     """
-    plan = missing_windows(store, start, end)
+    plan = sorted(
+        missing_windows(store, start, end),
+        key=lambda window: len(window.days),
+        reverse=True,
+    )
+    queue = deque(plan)
     required = sum(len(window.days) for window in plan)
     print(f"需核实 {len(plan)} 个窗口、{required} 个股票日。", flush=True)
     received = 0
+    requested = 0
     old_timeout = socket.getdefaulttimeout()
     socket.setdefaulttimeout(25)
     try:
-        for index in range(0, len(plan), 8):
+        while queue:
             with provider_session_lock():
                 history = store.hub.history
                 if history:
@@ -128,34 +182,28 @@ def fill_baostock_prices(store: EquityStore, start: str, end: str) -> dict:
                         raise ValueError(f"已有 BaoStock 停止标记：{stop['message']}")
                 _login()
                 try:
-                    for window in plan[index : index + 8]:
+                    until = monotonic() + 5
+                    while queue and monotonic() < until:
+                        still_needed = _remaining(store, queue.popleft())
+                        if not still_needed:
+                            continue
+                        window, *later = still_needed
+                        queue.extendleft(reversed(later))
                         frame = fetch_window(window)
-                        with store.connect(write=True) as db:
-                            db.begin()
-                            if len(frame):
-                                db.register("observed", frame)
-                                db.execute(
-                                    "INSERT OR IGNORE INTO baostock_gap_prices BY NAME SELECT * FROM observed"
-                                )
-                            db.execute(
-                                "INSERT OR REPLACE INTO baostock_price_checks VALUES(?,?,?,?,?,now())",
-                                [
-                                    window.symbol,
-                                    window.days[0],
-                                    window.days[-1],
-                                    len(window.days),
-                                    len(frame),
-                                ],
-                            )
-                            db.commit()
+                        _save_window(store, window, frame)
+                        requested += len(window.days)
                         received += len(frame)
                 finally:
                     bs.logout()
-            sleep(0.2)
+            print(
+                f"已验证 {received:,} 个真实收盘，剩余 {len(queue)} 个窗口。",
+                flush=True,
+            )
+            sleep(0.25)
     finally:
         socket.setdefaulttimeout(old_timeout)
     return {
-        "requested_windows": len(plan),
-        "requested_stock_days": required,
+        "planned_windows": len(plan),
+        "requested_stock_days": requested,
         "observed": received,
     }

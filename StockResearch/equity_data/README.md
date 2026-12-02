@@ -38,6 +38,7 @@ python -m StockResearch.equity_data audit --end 2026-12-02
 | --- | --- |
 | `GET /api/v1/equity-data/schema` | 字段定义、单位与行排序 |
 | `GET /api/v1/equity-data/status` | 实际写入日、目标日、剩余日、已取日期缺行和补充披露数 |
+| `GET /api/v1/equity-data/coverage?start=2020-01-02&end=2026-12-02` | 按日期区间核算原始可用数、公告补充数、剩余缺口和双价格来源交集。数据中心可点击核算全段。 |
 | `GET /api/v1/equity-data/observations?start=2020-01-01&end=2026-12-02&symbol=000005.SZ&basis=with_disclosures&limit=100&offset=0` | 按日期和代码分页，重复 symbol 可选多股；单日可使用 date |
 | `GET /api/v1/equity-data/export.csv?symbol=000005.SZ&start=2020-01-01&end=2026-12-02&basis=with_disclosures` | 单股完整历史 CSV，包含股本、市值、估值及来源标识 |
 | `POST /api/v1/equity-data/audits` | JSON 请求体 `{"date":"2026-12-02"}`，新建可追溯的本地校验 |
