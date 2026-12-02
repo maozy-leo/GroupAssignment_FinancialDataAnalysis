@@ -8,17 +8,17 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
-from .portfolio.allocation import allocate
-from .backtesting.execution import ExecutionMarket, backtest
-from .research_schema import ordered_nodes, tool_catalog, validate_plan
-from .models.signals import (
+from StockResearch.portfolio.allocation import allocate
+from StockResearch.backtesting.execution import ExecutionMarket, backtest
+from StockResearch.research.research_schema import ordered_nodes, tool_catalog, validate_plan
+from StockResearch.models.signals import (
     evaluate_signal,
     forward_returns,
     long_panel,
     signal_panel,
     transform_panel,
 )
-from .portfolio.strategies import strategy_weights
+from StockResearch.portfolio.strategies import strategy_weights
 
 __all__ = ["execute_plan", "validate_plan", "tool_catalog"]
 
@@ -85,7 +85,7 @@ class _Run:
             "optimize_factors",
         }:
             if tool == "optimize_factors":
-                from .models.factor_optimizer import fit_factor_blend
+                from StockResearch.models.factor_optimizer import fit_factor_blend
 
                 features = {
                     parent: self.panels[parent]
@@ -105,7 +105,7 @@ class _Run:
                     self.factor_panels[name].reindex_like(self.prices).where(self.prices.notna())
                 )
             elif tool == "learn":
-                from .models.supervised import fit_forecasts
+                from StockResearch.models.supervised import fit_forecasts
 
                 features = {
                     parent: self.panels[parent]
@@ -121,7 +121,7 @@ class _Run:
             elif tool == "signal":
                 panel, tables = signal_panel(self.prices, self.opening, params)
             elif tool == "expression":
-                from .models.expressions import evaluate_formula
+                from StockResearch.models.expressions import evaluate_formula
 
                 panel = evaluate_formula(params["formula"], self.prices, self.bars)
             elif tool == "transform":

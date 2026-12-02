@@ -19,7 +19,7 @@ import duckdb
 
 _BLOCK_BYTES = 262_144
 _LAYOUTS = ("bars", "single_factor", "wide_factors", "indexed_long_factors")
-_DEFAULT_HOME = Path(__file__).resolve().parent / "runtime"
+_DEFAULT_HOME = Path(__file__).resolve().parents[1] / "runtime"
 
 
 def _literal(value: str | Path) -> str:
@@ -278,7 +278,7 @@ def measure_capacity(
                 check=True,
                 capture_output=True,
                 text=True,
-                cwd=Path(__file__).resolve().parent.parent,
+                cwd=Path(__file__).resolve().parents[2],
             )
             probes[name] = json.loads(response.stdout)
         row_frames = (

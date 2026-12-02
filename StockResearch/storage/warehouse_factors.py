@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from .factor_sources import DEFINITIONS, NATIVE_FIELDS, local_values
+from StockResearch.storage.factor_sources import DEFINITIONS, NATIVE_FIELDS, local_values
 
 
 FACTOR_KEYS = tuple(sorted(DEFINITIONS))

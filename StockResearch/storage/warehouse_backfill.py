@@ -13,10 +13,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .provider_session import ProviderError
-from .universe import write_universe
-from .warehouse import MarketWarehouse
-from .warehouse_access import DEFAULT_DIRECTORY, _manifest, audit_warehouse
+from StockResearch.feeds.provider_session import ProviderError
+from StockResearch.feeds.universe import write_universe
+from StockResearch.storage.warehouse import MarketWarehouse
+from StockResearch.storage.warehouse_access import DEFAULT_DIRECTORY, _manifest, audit_warehouse
 
 
 _ACCESS_DENIED = re.compile(

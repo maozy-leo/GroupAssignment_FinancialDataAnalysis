@@ -19,9 +19,9 @@ from tempfile import NamedTemporaryFile
 import baostock as bs
 import pandas as pd
 
-from .baostock_feed import FeedError, _rows
-from .market import _requested_range
-from .provider_session import provider_session_lock
+from StockResearch.feeds.baostock_feed import FeedError, _rows
+from StockResearch.storage.market import _requested_range
+from StockResearch.feeds.provider_session import provider_session_lock
 
 
 EQUITY_CODE = re.compile(r"sh\.(?:60\d{4}|688\d{3})|sz\.(?:00[0-3]\d{3}|30[012]\d{3})")

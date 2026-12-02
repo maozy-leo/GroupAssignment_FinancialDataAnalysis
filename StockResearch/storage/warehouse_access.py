@@ -11,10 +11,10 @@ from typing import Any, NamedTuple
 import duckdb
 import pandas as pd
 
-from .warehouse import FACTOR_KEYS, MarketWarehouse
+from StockResearch.storage.warehouse import FACTOR_KEYS, MarketWarehouse
 
 
-DEFAULT_DIRECTORY = Path(__file__).resolve().parent / "runtime" / "warehouse"
+DEFAULT_DIRECTORY = Path(__file__).resolve().parents[1] / "runtime" / "warehouse"
 
 
 def _manifest(path: Path) -> dict[str, Any]:

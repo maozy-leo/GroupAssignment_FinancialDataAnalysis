@@ -10,8 +10,8 @@ import sys
 import baostock as bs
 import pandas as pd
 
-from .baostock_feed import FeedError, _date_chunks, _rows
-from .provider_session import provider_session_lock
+from StockResearch.feeds.baostock_feed import FeedError, _date_chunks, _rows
+from StockResearch.feeds.provider_session import provider_session_lock
 
 
 def _stock_fields(

@@ -18,10 +18,10 @@ import duckdb
 import numpy as np
 import pandas as pd
 
-from .provider_session import ProviderError, fetch_baostock
+from StockResearch.feeds.provider_session import ProviderError, fetch_baostock
 
 
-DEFAULT_DB = Path(__file__).resolve().parent / "runtime" / "market.duckdb"
+DEFAULT_DB = Path(__file__).resolve().parents[1] / "runtime" / "market.duckdb"
 CHINA = ZoneInfo("Asia/Shanghai")
 DEFAULT_STOCKS = {
     "600036.SH": "招商银行",

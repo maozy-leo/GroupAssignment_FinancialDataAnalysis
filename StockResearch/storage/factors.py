@@ -17,10 +17,10 @@ import duckdb
 import numpy as np
 import pandas as pd
 
-from .factor_sources import DEFINITIONS, local_values, remote_values
-from .factor_library import FactorLibrary
-from .factor_library.definitions import BUILTINS, EXTRA_TA, Definition, native_extra
-from .market import BAR_FIELDS, StockMarket
+from StockResearch.storage.factor_sources import DEFINITIONS, local_values, remote_values
+from StockResearch.factor_library import FactorLibrary
+from StockResearch.factor_library.definitions import BUILTINS, EXTRA_TA, Definition, native_extra
+from StockResearch.storage.market import BAR_FIELDS, StockMarket
 
 
 _FACTOR_LOCK = RLock()
@@ -71,7 +71,7 @@ class FactorStore:
     @lru_cache(maxsize=16)
     def _matches_warehouse(self, market_id: str) -> bool:
         """Verify that automatic library inputs share the research snapshot's exact price observations."""
-        from .warehouse import MarketWarehouse
+        from StockResearch.storage.warehouse import MarketWarehouse
 
         folder = self.library.workspace / "warehouse"
         if not (folder / "market.duckdb").is_file():
@@ -106,8 +106,8 @@ class FactorStore:
 
     def _has_registered_export(self, market_id: str) -> bool:
         """Check for a frozen DataHub or historical warehouse export without reading its values."""
-        from .datahub.storage import Sidecar
-        from .warehouse import MarketWarehouse
+        from StockResearch.datahub.storage import Sidecar
+        from StockResearch.storage.warehouse import MarketWarehouse
 
         folder = self.market.database.parent
         sources = []
@@ -206,13 +206,13 @@ class FactorStore:
         warehouse_directory = self.market.database.parent / "warehouse"
         export = None
         if (self.market.database.parent / "datahub" / "daily.duckdb").is_file():
-            from .datahub import DataHub
+            from StockResearch.datahub import DataHub
 
             export = DataHub(self.market.database.parent).research_factors(
                 market_snapshot_id, keys, manifest
             )
         elif (warehouse_directory / "market.duckdb").is_file():
-            from .warehouse import MarketWarehouse
+            from StockResearch.storage.warehouse import MarketWarehouse
 
             export = MarketWarehouse(warehouse_directory).read_export_factors(
                 market_snapshot_id, keys, manifest

@@ -16,8 +16,8 @@ import baostock as bs
 from baostock.common import context as sdk_context
 import pandas as pd
 
-from .factor_sources import NATIVE_FIELDS
-from .provider_session import provider_session_lock
+from StockResearch.storage.factor_sources import NATIVE_FIELDS
+from StockResearch.feeds.provider_session import provider_session_lock
 
 
 PRICE_FIELDS = ("open", "high", "low", "close")

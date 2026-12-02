@@ -19,12 +19,13 @@ from typing import TYPE_CHECKING, Any
 import duckdb
 import pandas as pd
 
-from . import agent, engine
-from .examples import example_plan
-from .factor_inputs import bind_factors
-from .factors import FactorStore
-from .market import StockMarket
-from .research_schema import ordered_nodes
+from .workspace import planner as agent
+from .research import engine
+from .research.examples import example_plan
+from .research.factor_inputs import bind_factors
+from .storage.factors import FactorStore
+from .storage.market import StockMarket
+from .research.research_schema import ordered_nodes
 from .studio import ResearchStudio
 
 
@@ -69,15 +70,15 @@ def _code_signature() -> str:
     digest = hashlib.sha256()
     for name in (
         "portfolio/allocation",
-        "engine",
+        "research/engine",
         "backtesting/execution",
         "models/expressions",
-        "factor_inputs",
+        "research/factor_inputs",
         "models/factor_optimizer",
-        "factor_sources",
-        "factors",
-        "market",
-        "research_schema",
+        "storage/factor_sources",
+        "storage/factors",
+        "storage/market",
+        "research/research_schema",
         "models/signals",
         "portfolio/strategies",
         "models/supervised",
@@ -189,7 +190,7 @@ class ResearchService:
 
     def warehouse_status(self) -> dict:
         """Return committed full-market ingestion progress for this workspace."""
-        from .warehouse import MarketWarehouse
+        from .storage.warehouse import MarketWarehouse
 
         folder = self.directory / "warehouse"
         if not (folder / "market.duckdb").is_file():

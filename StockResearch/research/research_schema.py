@@ -310,7 +310,7 @@ def ordered_nodes(plan: dict) -> list[dict]:
             if registered[name]["params"]["max_weight"] * len(factors) < 1 - 1e-10:
                 raise ValueError(f"节点 {name} 的单因子上限不足以构成满权重组合。")
         if tool == "expression":
-            from .expressions import validate_formula
+            from StockResearch.expressions import validate_formula
 
             validate_formula(registered[name]["params"]["formula"])
     graph = {}

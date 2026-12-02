@@ -15,9 +15,9 @@ import duckdb
 import numpy as np
 import pandas as pd
 
-from .factor_sources import DEFINITIONS
-from .factors import FactorStore
-from .market import (
+from StockResearch.storage.factor_sources import DEFINITIONS
+from StockResearch.storage.factors import FactorStore
+from StockResearch.storage.market import (
     BAR_FIELDS,
     MarketError,
     StockMarket,
@@ -26,7 +26,7 @@ from .market import (
     _normalized_symbols,
     _requested_range,
 )
-from .provider_session import ProviderError, fetch_baostock
+from StockResearch.feeds.provider_session import ProviderError, fetch_baostock
 
 
 FACTOR_KEYS = tuple(sorted(DEFINITIONS))
@@ -222,7 +222,7 @@ def _download(
     Returns:
         Aligned daily bars, factors, and source information ready to commit.
     """
-    from .warehouse_factors import compute_daily_factors
+    from StockResearch.storage.warehouse_factors import compute_daily_factors
 
     specs = {code: universe["listings"][code] for code in symbols if code in universe["listings"]}
     request = {"symbols": symbols, "start": start, "end": end, "include_fundamentals": True}

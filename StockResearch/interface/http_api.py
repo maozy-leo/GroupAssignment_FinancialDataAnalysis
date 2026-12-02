@@ -8,9 +8,9 @@ from typing import Any
 
 from flask import Blueprint, Flask, Response, jsonify, request
 
-from .agent import AgentError
-from .research_skills import skill_catalog
-from .service import ResearchService
+from StockResearch.agent import AgentError
+from StockResearch.research_skills import skill_catalog
+from StockResearch.service import ResearchService
 
 
 def _payload(required: dict[str, type], optional: Mapping[str, type] | None = None) -> dict:
@@ -56,13 +56,13 @@ def register_api(server: Flask, service: ResearchService) -> None:
 
     @api.get("/skills/<name>")
     def skill_details(name: str) -> Response:
-        from .skills import load_skill
+        from StockResearch.skills import load_skill
 
         return jsonify(load_skill(name))
 
     @api.post("/skills/<name>/compose")
     def compile_skill(name: str) -> Response:
-        from .skills import compose_skill
+        from StockResearch.skills import compose_skill
 
         body = _payload({"alias": str, "bindings": dict, "options": dict})
         return jsonify(compose_skill(name=name, **body))
@@ -154,7 +154,7 @@ def register_api(server: Flask, service: ResearchService) -> None:
 
     @api.post("/backtests/factors")
     def factor_backtest() -> tuple[Response, int]:
-        from .backtesting.lab import validate_request
+        from StockResearch.backtesting.lab import validate_request
 
         body = request.get_json(silent=True)
         return jsonify(service.jobs.submit("factor_backtest", validate_request(service, body))), 202

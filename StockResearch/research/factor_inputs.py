@@ -9,7 +9,7 @@ import pandas as pd
 
 
 if TYPE_CHECKING:
-    from .factors import FactorStore
+    from StockResearch.storage.factors import FactorStore
 
 
 def bind_factors(

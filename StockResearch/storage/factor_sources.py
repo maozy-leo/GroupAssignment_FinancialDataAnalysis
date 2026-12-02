@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass
 import numpy as np
 import pandas as pd
 
-from .provider_session import fetch_baostock
+from StockResearch.feeds.provider_session import fetch_baostock
 
 
 QLIB_URL = "https://github.com/microsoft/qlib/blob/v0.9.7/qlib/contrib/data/loader.py"

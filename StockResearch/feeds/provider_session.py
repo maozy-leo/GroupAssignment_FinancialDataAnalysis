@@ -110,7 +110,7 @@ def _run_worker(
         try:
             result = subprocess.run(
                 [sys.executable, "-m", f"StockResearch.{module}"],
-                cwd=Path(__file__).resolve().parents[1],
+                cwd=Path(__file__).resolve().parents[2],
                 input=payload,
                 text=True,
                 capture_output=True,
