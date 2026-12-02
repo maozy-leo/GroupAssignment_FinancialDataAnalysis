@@ -7,6 +7,7 @@ import json
 import os
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from functools import cached_property, lru_cache
 from importlib.metadata import version
 from pathlib import Path
 from threading import RLock
@@ -17,7 +18,9 @@ import numpy as np
 import pandas as pd
 
 from .factor_sources import DEFINITIONS, local_values, remote_values
-from .market import StockMarket
+from .factor_library import FactorLibrary
+from .factor_library.definitions import BUILTINS, EXTRA_TA, Definition, native_extra
+from .market import BAR_FIELDS, StockMarket
 
 
 _FACTOR_LOCK = RLock()
@@ -60,9 +63,67 @@ class FactorStore:
             with duckdb.connect(str(self.database), read_only=not write) as connection:
                 yield connection
 
+    @cached_property
+    def library(self) -> FactorLibrary:
+        """Access the workspace's shared registry and immutable published signal observations."""
+        return FactorLibrary(self.database.parent)
+
+    @lru_cache(maxsize=16)
+    def _matches_warehouse(self, market_id: str) -> bool:
+        """Verify that automatic library inputs share the research snapshot's exact price observations."""
+        from .warehouse import MarketWarehouse
+
+        folder = self.library.workspace / "warehouse"
+        if not (folder / "market.duckdb").is_file():
+            return False
+        manifest = self.market.describe(market_id)
+        history = MarketWarehouse(folder)
+        if not history.covers(manifest["symbols"], manifest["start"], manifest["end"]):
+            return False
+        frozen = (
+            self.market.bars(market_id)[BAR_FIELDS]
+            .sort_values(["date", "symbol"])
+            .reset_index(drop=True)
+        )
+        latest = history.read(manifest["symbols"], manifest["start"], manifest["end"])[
+            BAR_FIELDS
+        ].reset_index(drop=True)
+        return frozen.equals(latest)
+
+    def current_library_revision(self, key: str, market: dict) -> str | None:
+        """Use recorded native export provenance before considering independently published inputs."""
+        if key not in BUILTINS:
+            return self.library.latest_revision(key)
+        candidate = self.library.latest_revision(key, market)
+        if not candidate:
+            return None
+        if key in DEFINITIONS:
+            # An identical price tape cannot prove the vintage of a reported valuation or
+            # the original warmup history of an export. Keep its exact source if present.
+            if key.startswith("baostock.") or self._has_registered_export(market["snapshot_id"]):
+                return None
+        return candidate if self._matches_warehouse(market["snapshot_id"]) else None
+
+    def _has_registered_export(self, market_id: str) -> bool:
+        """Check for a frozen DataHub or historical warehouse export without reading its values."""
+        from .datahub.storage import Sidecar
+        from .warehouse import MarketWarehouse
+
+        folder = self.market.database.parent
+        sources = []
+        if (folder / "datahub" / "daily.duckdb").is_file():
+            sources.append(Sidecar(folder / "datahub").connection)
+        if (folder / "warehouse" / "market.duckdb").is_file():
+            sources.append(MarketWarehouse(folder / "warehouse")._connection)
+        for connect in sources:
+            with connect() as db:
+                if db.execute("SELECT 1 FROM exports WHERE snapshot_id=?", [market_id]).fetchone():
+                    return True
+        return False
+
     def catalog(self) -> list[dict[str, str]]:
         """Return all registered factor keys, sources, units, labels and definitions."""
-        return [definition.metadata() for definition in DEFINITIONS.values()]
+        return self.library.catalog()
 
     def snapshots(self, market_snapshot_id: str | None = None) -> list[dict[str, Any]]:
         """List immutable manifests, newest first.
@@ -100,34 +161,64 @@ class FactorStore:
             raise ValueError(f"因子快照 {factor_snapshot_id!r} 不存在。")
         return json.loads(row[0])
 
-    def materialize(self, market_snapshot_id: str, factor_keys: list[str]) -> str:
+    def materialize(
+        self,
+        market_snapshot_id: str,
+        factor_keys: list[str],
+        *,
+        library_revisions: dict[str, str] | None = None,
+    ) -> str:
         """Fetch or calculate stock factors and atomically commit a new version.
 
         Args:
             market_snapshot_id: Existing immutable stock price snapshot.
             factor_keys: Unique keys selected from catalog(), across any supported providers.
+            library_revisions: Optional exact shared library revisions (fl_*) for selected keys.
 
         Returns:
             Content-addressed ID shared by repeat ingestions of identical inputs and values.
         """
         if not isinstance(factor_keys, list) or not factor_keys:
             raise ValueError("factor_keys 应为包含至少一个已登记因子的列表。")
-        if not all(isinstance(key, str) and key in DEFINITIONS for key in factor_keys):
+        available = {item["factor_key"] for item in self.catalog()}
+        if not all(isinstance(key, str) and key in available for key in factor_keys):
             raise ValueError("factor_keys 包含未知因子，请先查看因子目录。")
         keys = sorted(set(factor_keys))
         if len(keys) != len(factor_keys):
             raise ValueError("factor_keys 中的因子代码应唯一。")
         manifest = self.market.describe(market_snapshot_id)
+        pins = dict(library_revisions or {})
+        if set(pins) - set(keys):
+            raise ValueError("library_revisions 包含未选择的因子。")
+        for key in keys:
+            if key not in pins:
+                current = self.current_library_revision(key, manifest)
+                if current:
+                    pins[key] = current
+        if pins or any(key not in DEFINITIONS for key in keys):
+            return self._library_snapshot(manifest, keys, pins)
+        values, provenance = self._source_values(manifest, keys)
+        return self._publish(manifest, values, warehouse_source=provenance)
+
+    def _source_values(self, manifest: dict, keys: list[str]) -> tuple[pd.DataFrame, dict | None]:
+        """Read the exact exported observations or compute the original source factors without writing."""
+        market_snapshot_id = manifest["snapshot_id"]
         warehouse_directory = self.market.database.parent / "warehouse"
-        if (warehouse_directory / "market.duckdb").is_file():
+        export = None
+        if (self.market.database.parent / "datahub" / "daily.duckdb").is_file():
+            from .datahub import DataHub
+
+            export = DataHub(self.market.database.parent).research_factors(
+                market_snapshot_id, keys, manifest
+            )
+        elif (warehouse_directory / "market.duckdb").is_file():
             from .warehouse import MarketWarehouse
 
             export = MarketWarehouse(warehouse_directory).read_export_factors(
                 market_snapshot_id, keys, manifest
             )
-            if export is not None:
-                values, provenance = export
-                return self._publish(manifest, values, warehouse_source=provenance)
+        if export is not None:
+            return export
         bars = self.market.bars(market_snapshot_id)
         bars["date"] = pd.to_datetime(bars["date"]).astype("datetime64[ns]")
         bars = bars.set_index(["date", "symbol"]).sort_index()
@@ -146,13 +237,53 @@ class FactorStore:
         empty = values.columns[values.isna().all()].tolist()
         if empty:
             raise ValueError(f"因子在该股票池与时间范围内没有有效观测：{', '.join(empty)}。")
-        return self._publish(manifest, values)
+        return values, None
+
+    def _library_snapshot(
+        self,
+        manifest: dict,
+        keys: list[str],
+        pins: dict[str, str],
+    ) -> str:
+        """Align published signals to the market grid and freeze their actual nightly availability."""
+        market_id = manifest["snapshot_id"]
+        bars = self.market.bars(market_id)
+        prices = self.market.prices(market_id)
+        index = bars.set_index(["date", "symbol"]).sort_index().index
+        values = pd.DataFrame(index=index)
+        source_keys = [key for key in keys if key in DEFINITIONS and key not in pins]
+        provenance = None
+        if source_keys:
+            source, provenance = self._source_values(manifest, source_keys)
+            values[source_keys] = source.reindex(index)
+        for key in keys:
+            if key in pins:
+                panel = self.library.panel(key, pins[key], prices)
+                values[key] = (
+                    panel.rename_axis(index="date", columns="symbol").stack().reindex(index)
+                )
+            elif key in EXTRA_TA:
+                result = native_extra(bars, key).set_index(["date", "symbol"])["value"]
+                values[key] = result.reindex(index)
+            elif key not in source_keys:
+                raise ValueError(f"自定义因子 {key} 尚无观测版本，请先发布。")
+        if values.isna().all().any():
+            raise ValueError(
+                f"在当前行情与可用时点内无有效观测：{values.columns[values.isna().all()].tolist()}"
+            )
+        return self._publish(
+            manifest,
+            values[keys],
+            warehouse_source=provenance,
+            library_revisions=pins,
+        )
 
     def _publish(
         self,
         market: dict[str, Any],
         values: pd.DataFrame,
         warehouse_source: dict | None = None,
+        library_revisions: dict[str, str] | None = None,
     ) -> str:
         """Fingerprint provenance and normalized observations before publishing in one transaction."""
         keys = list(values)
@@ -166,15 +297,26 @@ class FactorStore:
             versions["qlib_formulas"] = "v0.9.7"
         for dependency in providers & {"ta", "baostock"}:
             versions[dependency] = version(dependency)
+        definitions = []
+        for key in keys:
+            if key in (library_revisions or {}):
+                frozen = self.library.describe(key, library_revisions[key])["definition"]
+                definitions.append(Definition(**frozen).metadata())
+            elif key in DEFINITIONS:
+                definitions.append(DEFINITIONS[key].metadata())
+            else:
+                definitions.append(BUILTINS[key].metadata())
         lineage = {
             "market_snapshot_id": market["snapshot_id"],
             "market_content_sha256": market["content_sha256"],
             "factor_keys": keys,
-            "definitions": [DEFINITIONS[key].metadata() for key in keys],
+            "definitions": definitions,
             "versions": versions,
             "availability": "日线收盘后使用；保留下载日可见的历史值。",
             "missing_policy": "缺失、停牌、未预热和无定义的值留空。",
         }
+        if library_revisions:
+            lineage["library_revisions"] = library_revisions
         if warehouse_source is not None:
             lineage["warehouse"] = warehouse_source
         digest = hashlib.sha256(json.dumps(lineage, ensure_ascii=False, sort_keys=True).encode())

@@ -1,0 +1,55 @@
+{
+  "title": "波动率建模",
+  "description": "用滚动 GARCH(1,1)、EWMA 或历史标准差生成逐股年化风险预测。",
+  "version": "1.0.0",
+  "bindings": {},
+  "options": {
+    "type": "object",
+    "properties": {
+      "window": {
+        "type": "integer",
+        "minimum": 5,
+        "maximum": 756,
+        "default": 60
+      },
+      "horizon": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 63,
+        "default": 5
+      },
+      "refit_every": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 126,
+        "default": 20
+      },
+      "method": {
+        "type": "string",
+        "enum": [
+          "garch",
+          "ewma",
+          "volatility"
+        ],
+        "default": "garch"
+      }
+    },
+    "additionalProperties": false
+  },
+  "nodes": [
+    {
+      "id": "risk",
+      "tool": "signal",
+      "inputs": {
+        "prices": "market"
+      },
+      "params": {
+        "window": "$option.window",
+        "horizon": "$option.horizon",
+        "refit_every": "$option.refit_every",
+        "method": "$option.method"
+      }
+    }
+  ],
+  "output": "risk"
+}

@@ -54,6 +54,23 @@ def register_api(server: Flask, service: ResearchService) -> None:
     def skills() -> Response:
         return jsonify(skill_catalog())
 
+    @api.get("/skills/<name>")
+    def skill_details(name: str) -> Response:
+        from .skills import load_skill
+
+        return jsonify(load_skill(name))
+
+    @api.post("/skills/<name>/compose")
+    def compile_skill(name: str) -> Response:
+        from .skills import compose_skill
+
+        body = _payload({"alias": str, "bindings": dict, "options": dict})
+        return jsonify(compose_skill(name=name, **body))
+
+    @api.get("/jobs/<identifier>")
+    def job_status(identifier: str) -> Response:
+        return jsonify(service.jobs.get(identifier))
+
     @api.get("/sessions")
     def sessions() -> Response:
         return jsonify(service.sessions(int(request.args.get("limit", "60"))))
@@ -70,7 +87,14 @@ def register_api(server: Flask, service: ResearchService) -> None:
     @api.post("/sessions/<session_id>/messages")
     def respond(session_id: str) -> Response:
         body = _payload(
-            {"prompt": str}, {"snapshot_id": str, "start": str, "end": str, "factor_pins": dict}
+            {"prompt": str},
+            {
+                "snapshot_id": str,
+                "start": str,
+                "end": str,
+                "factor_pins": dict,
+                "selected_skills": list,
+            },
         )
         return jsonify(service.respond(session_id, **body))
 
@@ -119,6 +143,21 @@ def register_api(server: Flask, service: ResearchService) -> None:
     @api.get("/snapshots")
     def snapshots() -> Response:
         return jsonify(service.snapshots())
+
+    @api.get("/datahub/status")
+    def local_data_status() -> Response:
+        return jsonify(service.hub.status())
+
+    @api.post("/datahub/sync")
+    def sync_latest_session() -> tuple[Response, int]:
+        return jsonify(service.jobs.submit("sync_market_day", {})), 202
+
+    @api.post("/backtests/factors")
+    def factor_backtest() -> tuple[Response, int]:
+        from .backtesting.lab import validate_request
+
+        body = request.get_json(silent=True)
+        return jsonify(service.jobs.submit("factor_backtest", validate_request(service, body))), 202
 
     @api.get("/warehouse/status")
     def warehouse_status() -> Response:

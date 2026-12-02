@@ -8,9 +8,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import duckdb
-
-from StockResearch.market import DEFAULT_DB
+from StockResearch.factor_library import FactorLibrary
+from StockResearch.factor_library.warehouse_sync import publish_audited_history
+from StockResearch.factors import FactorStore
+from StockResearch.market import DEFAULT_DB, StockMarket
 from StockResearch.warehouse import FACTOR_KEYS, MarketWarehouse
 from StockResearch.warehouse_access import _manifest, audit_warehouse
 
@@ -21,7 +22,7 @@ class WarehouseAuditTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.directory = Path(self.temp.name)
+        self.directory = Path(self.temp.name) / "warehouse"
         self.warehouse = MarketWarehouse(self.directory)
         self.code = "600036.SH"
         self.days = ["2024-03-11", "2024-03-12"]
@@ -65,6 +66,11 @@ class WarehouseAuditTests(unittest.TestCase):
         self.assertFalse(report["verified"])
         self.assertEqual(report["per_symbol"][0]["status"], "pending")
         self.assertEqual((report["bar_rows"], report["factor_rows"]), (0, 0))
+        (self.directory / "universe.json").write_text(json.dumps(self.spec), encoding="utf-8")
+        library = FactorLibrary(self.directory.parent)
+        with self.assertRaisesRegex(ValueError, "0/1"):
+            publish_audited_history(library)
+        self.assertFalse(library.revisions("qlib.roc20"))
 
     def test_equal_totals_do_not_hide_wrong_keys(self) -> None:
         with self.warehouse._connection(write=True) as writer:
@@ -91,7 +97,8 @@ class WarehouseAuditTests(unittest.TestCase):
         factor_path = DEFAULT_DB.with_name("factors.duckdb")
         if not DEFAULT_DB.is_file() or not factor_path.is_file():
             self.skipTest("需要本地真实行情及因子以验证完整数据通过审计。")
-        with duckdb.connect(str(factor_path), read_only=True) as source:
+        market = StockMarket(DEFAULT_DB)
+        with FactorStore(market, factor_path)._connection() as source:
             snapshot = source.execute(
                 "SELECT metadata FROM factor_snapshots "
                 "WHERE json_array_length(metadata, '$.factor_keys') = ? "
@@ -108,7 +115,7 @@ class WarehouseAuditTests(unittest.TestCase):
                 [metadata["factor_snapshot_id"], self.code, *self.days],
             ).df()
         factors = long_values.pivot(index=["date", "symbol"], columns="factor_key", values="value")
-        with duckdb.connect(str(DEFAULT_DB), read_only=True) as source:
+        with market._connection() as source:
             bars = source.execute(
                 "SELECT * EXCLUDE(snapshot_id) FROM bars "
                 "WHERE snapshot_id = ? AND symbol = ? AND date BETWEEN ? AND ?",
@@ -124,3 +131,11 @@ class WarehouseAuditTests(unittest.TestCase):
         self.assertTrue(report["verified"], report)
         self.assertTrue(report["per_symbol"][0]["verified"])
         self.assertEqual(report["factor_cells"], 2 * len(FACTOR_KEYS))
+        with self.warehouse._connection(write=True) as writer:
+            writer.execute("UPDATE jobs SET source_sha256=?", [metadata["factor_snapshot_id"]])
+        (self.directory / "universe.json").write_text(json.dumps(self.spec), encoding="utf-8")
+        library = FactorLibrary(self.directory.parent)
+        releases = publish_audited_history(library)
+        self.assertEqual({item["factor_key"] for item in releases}, set(FACTOR_KEYS))
+        self.assertTrue(all(item["rows"] == 2 for item in releases))
+        self.assertEqual(library.query("baostock.pb_mrq").shape[0], 2)

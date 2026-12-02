@@ -398,21 +398,27 @@ class StockMarket:
         frame["date"] = pd.to_datetime(frame["date"])
         return frame
 
-    def prices(self, snapshot_id: str) -> pd.DataFrame:
+    def prices(self, snapshot_id: str, symbols: list[str] | None = None) -> pd.DataFrame:
         """Read the qfq close matrix on the published trading-day calendar.
 
         Args:
             snapshot_id: ID of the required immutable snapshot.
+            symbols: Optional stock subset to project at the database before loading prices.
 
         Returns:
             Float64 adjusted close matrix [trading dates, stocks], with a sorted
             DatetimeIndex. Pre-listing cells remain null and real halt bars retain
             the provider's reference close; execution should consult tradable.
         """
+        codes = _normalized_symbols(symbols) if symbols is not None else None
         with self._connection() as connection:
             frame = connection.execute(
-                "SELECT date,symbol,adj_close FROM bars WHERE snapshot_id=?", [snapshot_id]
+                """SELECT date,symbol,adj_close FROM bars WHERE snapshot_id=?
+                AND (?::VARCHAR[] IS NULL OR symbol IN (SELECT unnest(?::VARCHAR[])))""",
+                [snapshot_id, codes, codes],
             ).df()
+            if codes and not set(codes).issubset(frame.symbol):
+                raise MarketError("选定股票在该快照中没有对应行情。")
             if frame.empty:
                 raise MarketError(f"股票快照 {snapshot_id!r} 不存在或没有行情。")
             sessions = connection.execute(

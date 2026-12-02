@@ -2,7 +2,7 @@
 
 在研究台提出假设、与 Agent 修改方案，再用真实行情和因子快照执行研究。每个结果可以追溯到数据、技能、参数和成交账本。
 
-[使用指南](StockResearch/README.md) · [系统设计与接口](StockResearch/DESIGN.md) · [金融计算口径](StockResearch/METHODOLOGY.md)
+[使用指南](StockResearch/README.md) · [本地数据与因子发布协议](StockResearch/PROTOCOLS.md) · [系统设计与接口](StockResearch/DESIGN.md) · [金融计算口径](StockResearch/METHODOLOGY.md)
 
 <details>
 <summary>早期独立课程作业 Assignment 1</summary>

@@ -1,0 +1,88 @@
+{
+  "sdk_version": "00.9.30",
+  "sessions": [
+    "2026-11-30",
+    "2026-12-01",
+    "2026-12-02"
+  ],
+  "listings": [
+    {
+      "symbol": "002653.SZ",
+      "name": "海思科",
+      "ipo_date": "2012-01-17",
+      "delist_date": "",
+      "listing_status": "1"
+    }
+  ],
+  "bars": [
+    {
+      "date": "2026-11-30",
+      "open": 58.3,
+      "high": 61.61,
+      "low": 57.89,
+      "close": 60.78,
+      "preclose": 58.5,
+      "volume": 10599200,
+      "amount": 633528112.0,
+      "adj_open": 58.3,
+      "adj_high": 61.61,
+      "adj_low": 57.89,
+      "adj_close": 60.78,
+      "tradable": true,
+      "is_st": false,
+      "symbol": "002653.SZ",
+      "adj_factor": 1.0,
+      "baostock.pe_ttm": 53.171735,
+      "baostock.pb_mrq": 11.632727,
+      "baostock.ps_ttm": 11.441518,
+      "baostock.pcf_ncf_ttm": 59.148685,
+      "baostock.turn": 1.9717
+    },
+    {
+      "date": "2026-12-01",
+      "open": 60.34,
+      "high": 62.45,
+      "low": 59.33,
+      "close": 60.26,
+      "preclose": 60.78,
+      "volume": 5748939,
+      "amount": 347829841.02,
+      "adj_open": 60.34,
+      "adj_high": 62.45,
+      "adj_low": 59.33,
+      "adj_close": 60.26,
+      "tradable": true,
+      "is_st": false,
+      "symbol": "002653.SZ",
+      "adj_factor": 1.0,
+      "baostock.pe_ttm": 52.716827,
+      "baostock.pb_mrq": 11.533203,
+      "baostock.ps_ttm": 11.343631,
+      "baostock.pcf_ncf_ttm": 58.642642,
+      "baostock.turn": 1.0695
+    },
+    {
+      "date": "2026-12-02",
+      "open": 59.22,
+      "high": 59.69,
+      "low": 57.8,
+      "close": 59.11,
+      "preclose": 59.73,
+      "volume": 4337551,
+      "amount": 254236183.52,
+      "adj_open": 59.22,
+      "adj_high": 59.69,
+      "adj_low": 57.8,
+      "adj_close": 59.11,
+      "tradable": true,
+      "is_st": false,
+      "symbol": "002653.SZ",
+      "adj_factor": 1.0,
+      "baostock.pe_ttm": 51.710781,
+      "baostock.pb_mrq": 11.313104,
+      "baostock.ps_ttm": 11.127149,
+      "baostock.pcf_ncf_ttm": 57.523508,
+      "baostock.turn": 0.8069
+    }
+  ]
+}

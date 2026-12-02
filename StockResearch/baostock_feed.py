@@ -33,6 +33,10 @@ class _SessionExpired(FeedError):
     """BaoStock explicitly invalidated the active session."""
 
 
+class _AdjustmentMismatch(FeedError):
+    """A price row has a different adjustment basis from the requested one."""
+
+
 def _login() -> None:
     """Start a BaoStock session or raise with the provider's diagnostic."""
     login = bs.login()
@@ -90,6 +94,7 @@ def _bars(
     end: str,
     adjustment: str,
     include_fundamentals: bool = False,
+    prefix_basis: tuple[pd.DataFrame, str, Decimal] | None = None,
 ) -> pd.DataFrame:
     """Fetch a consistent series in the explicitly requested adjustment convention.
 
@@ -99,6 +104,8 @@ def _bars(
         end: Final closed calendar date, ISO format.
         adjustment: Provider code 3 for raw or 2 for pre-adjusted data.
         include_fundamentals: Also request native valuation and turnover observations.
+        prefix_basis: Independent raw bars, first neutral event date and its cumulative
+            forward multiplier. Native event-day OHLC must verify the multiplier.
 
     Returns:
         Native observations with unique date and code keys.
@@ -121,8 +128,38 @@ def _bars(
     series = pd.concat(frames, ignore_index=True)
     if series.empty or series["date"].duplicated().any():
         raise FeedError(f"{code} 日期为空或包含重复观测。")
-    if not series["code"].eq(code).all() or not series["adjustflag"].eq(adjustment).all():
-        raise FeedError(f"{code} 行情代码或复权标记与请求不一致。")
+    if not series["code"].eq(code).all():
+        raise FeedError(f"{code} 行情代码与请求不一致。")
+    unexpected = series.loc[series["adjustflag"].ne(adjustment)]
+    if not unexpected.empty:
+        if adjustment != "2" or prefix_basis is None or not unexpected.adjustflag.eq("3").all():
+            raise _AdjustmentMismatch(f"{code} 的 {unexpected.date.iloc[0]} 复权标记与请求不一致。")
+        raw, event_day, multiplier = prefix_basis
+        expected = raw.set_index("date")
+        observed = unexpected.set_index("date")
+        if not observed.index.isin(expected.index).all() or max(observed.index) >= event_day:
+            raise _AdjustmentMismatch(f"{code} 缺少可独立核查的首事件前原始行情。")
+        event_quote = _bars(
+            code,
+            event_day,
+            event_day,
+            "2",
+        ).iloc[0]
+        for field in PRICE_FIELDS:
+            reference = expected.loc[observed.index, field].map(Decimal)
+            if not observed[field].map(Decimal).eq(reference).all():
+                raise _AdjustmentMismatch(f"{code} 标错复权的 {field} 与独立原价不一致。")
+            if Decimal(event_quote[field]) != Decimal(expected.at[event_day, field]) * multiplier:
+                raise _AdjustmentMismatch(
+                    f"{code} 的首个事件因子与供应商当日原生前复权 {field} 不符。"
+                )
+            series.loc[unexpected.index, field] = (reference * multiplier).map(str).to_numpy()
+        series.attrs["adjustment_evidence"] = {
+            "reconstructed_dates": sorted(observed.index),
+            "first_neutral_event": event_day,
+            "verified_forward_factor": str(multiplier),
+            "checks": "raw OHLC, contiguous preclose, event back factor and four native adjusted event-day prices",
+        }
     if not series["date"].between(start, end).all():
         raise FeedError(f"{code} 收到范围外观测。")
     return series.drop(columns=["code", "adjustflag"])
@@ -196,15 +233,38 @@ def _event_adjusted_bars(code: str, raw: pd.DataFrame) -> pd.DataFrame:
     frames = [covered.reset_index()]
     missing_dates = daily_factors.index[daily_factors.isna()]
     if not missing_dates.empty:
+        # The first recorded event can be a neutral initialization. In that case
+        # its cumulative multiplier also applies to preceding IPO prices.
+        first_event = factors.index[0]
+        initial = raw.loc[raw.date.le(first_event)].sort_values("date")
+        links_match = "preclose" in initial and (
+            initial.preclose.iloc[1:].map(Decimal).tolist()
+            == initial.close.iloc[:-1].map(Decimal).tolist()
+        )
+        neutral = (
+            first_event in prices.index
+            and links_match
+            and "backAdjustFactor" in events
+            and "adjustFactor" in events
+            and Decimal(events.set_index("dividOperateDate").at[first_event, "backAdjustFactor"])
+            == Decimal(1)
+            and Decimal(events.set_index("dividOperateDate").at[first_event, "adjustFactor"])
+            == Decimal(1)
+        )
+        evidence = {"prefix_basis": (raw, first_event, factors.loc[first_event])} if neutral else {}
         frames.append(
             _bars(
                 code,
                 missing_dates.min(),
                 missing_dates.max(),
                 "2",
+                **evidence,
             )
         )
-    return pd.concat(frames, ignore_index=True)
+    combined = pd.concat(frames, ignore_index=True)
+    if frames[-1].attrs.get("adjustment_evidence"):
+        combined.attrs["adjustment_evidence"] = frames[-1].attrs["adjustment_evidence"]
+    return combined
 
 
 def _fetch_stock(
@@ -241,12 +301,17 @@ def _fetch_stock(
     if adjustment_method == "events":
         adjusted = _event_adjusted_bars(code, raw)
     else:
-        adjusted = _bars(
-            code,
-            start,
-            end,
-            "2",
-        )
+        try:
+            adjusted = _bars(
+                code,
+                start,
+                end,
+                "2",
+            )
+        except _AdjustmentMismatch:
+            adjusted = _event_adjusted_bars(code, raw)
+    if known_listing is not None and adjusted.attrs.get("adjustment_evidence"):
+        metadata = {**metadata, "adjustment_evidence": adjusted.attrs["adjustment_evidence"]}
     adjusted = adjusted.rename(columns={field: f"adj_{field}" for field in PRICE_FIELDS})
     paired = raw.merge(
         adjusted,

@@ -6,36 +6,38 @@
 
 ```mermaid
 flowchart LR
-  B[BaoStock 股票清单、日历、日线] --> M[(行情 DuckDB)]
-  D[Quant Lab 研究会话] --> S[ResearchService]
-  S --> F[(因子 DuckDB)]
-  F --> E
-  A --> K[SKILL.md 与可执行配方]
+  B[BaoStock] --> W[(历史日线和24个因子)]
+  B --> I[(每日全市场、交易日历和行业快照)]
+  W --> H[DataHub]
+  I --> H
+  H --> P[行情页]
+  P --> A[市场简报 Agent]
+  H --> R[研究工作台与数据中心]
+  R --> F[(版本化因子库)]
+  F --> G[研究图]
+  R --> D[研究 Agent]
+  D --> K[技能库]
   K --> G
-  C[命令行 / HTTP API] --> S
-  S --> A[DeepSeek 规划与工具调用]
-  A --> G[JSON 研究图]
-  S --> G
-  G --> V[端口、参数与依赖校验]
-  V --> E[确定性计算引擎]
-  M --> E
-  E --> T[(每次实验的结果 DuckDB)]
-  S --> H[(实验与提案 SQLite)]
-  H --> D
-  T --> D
+  H --> S[(固定行情切片)]
+  S --> E[计算与交易执行]
+  G --> E
+  L[独立因子回测] --> G
+  E --> T[(实验结果)]
+  T -->|发布信号| F
 ```
 
-| 层 | 主要实现 | 职责 |
-| --- | --- | --- |
-| 数据提供方与持久层 | [baostock_feed.py](baostock_feed.py)、[market.py](market.py) | 获取真实行情、核对复权与日历、发布版本 |
-| 研究协议与计算 | [research_schema.py](research_schema.py)、[engine.py](engine.py)、[expressions.py](expressions.py) | 注册金融工具、检查参数与依赖、按拓扑顺序计算 |
-| 信号、配置与执行 | [signals.py](signals.py)、[supervised.py](supervised.py)、[allocation.py](allocation.py)、[execution.py](execution.py) | 计算预测与诊断、求解权重、维护现金和股票账本 |
-| Agent 与应用服务 | [agent.py](agent.py)、[service.py](service.py) | 解释研究问题、形成可编辑提案、运行和保存实验、派生对照与后续样本 |
-| 交互与外部接口 | [app.py](app.py)、[views.py](views.py)、[studio_views.py](studio_views.py)、[http_api.py](http_api.py)、[cli.py](cli.py) | 管理会话、核对方案、检查或导出结果表，向本地研究客户端开放接口 |
+| 模块 | 实现与职责 |
+| --- | --- |
+| 日线、交易日历与行业 | [datahub/](datahub/)、[warehouse.py](warehouse.py) 统一访问历史分区与逐日收盘截面，生成固定版本的研究切片。 |
+| 因子与研究输入 | [factor_library/](factor_library/)、[factor_inputs.py](factor_inputs.py) 保存定义、说明、数据版本和可用时点，将发布的因子对齐到研究股票池。 |
+| 研究工作台 | [workspace/](workspace/) 管理模型规划、证据查询、修订和后台作业。 |
+| 方法与执行 | [skills/](skills/) 声明可组合的研究方法。[models/](models/)、[portfolio/](portfolio/) 和 [backtesting/](backtesting/) 实现预测、权重和成交。[engine.py](engine.py) 校验与执行节点。 |
+| 行情与简报 | [market_view/](market_view/) 从可用日线和当时已知的行业成员计算市场宽度、涨跌分布与行业等权日线。简报 Agent 使用独立的提示、输出协议与缓存。 |
+| 展示与外部调用 | [interface/](interface/) 与各模块的页面共用 [ResearchService](service.py)。[统一接口](PROTOCOLS.md) 列出 HTTP 路由和存储语义。 |
 
 ## 行情协议与版本
 
-`StockMarket.refresh(symbols, start, end)` 接受形如 `600036.SH`、`000858.SZ` 的普通 A 股代码和含两端的 ISO 日期，联网核对 BaoStock 的证券类型、上市区间、交易日历和行情。推荐清单提供八只起始股票，也可按同样流程获取其他受支持的沪深普通 A 股。独立进程隔离提供方 SDK 的连接状态。长区间按日历年分段，每次完整读取分页，网络或校验失败会终止发布。原始与前复权两套查询使用相同股票与日期。字段口径见 [BaoStock 日线接口说明](https://baostock.com/mainContent?file=DailyUpdates.md)。
+`StockMarket.refresh(symbols, start, end)` 接受形如 `600036.SH`、`000858.SZ` 的普通 A 股代码和含两端的 ISO 日期，联网核对 BaoStock 的证券类型、上市区间、交易日历和行情。工作台优先从本地股票库选择证券、获取所需历史。指定快照时按其固定成分回放。独立进程隔离提供方 SDK 的连接状态。长区间按日历年分段，每次完整读取分页，网络或校验失败会终止发布。原始与前复权两套查询使用相同股票与日期。字段口径见 [BaoStock 日线接口说明](https://baostock.com/mainContent?file=DailyUpdates.md)。
 
 | `bars(snapshot_id)` 字段 | 口径 |
 | --- | --- |
@@ -48,9 +50,9 @@ flowchart LR
 
 `prices(snapshot_id)` 返回前复权收盘价矩阵，行是升序且无时区的上海交易日，列是股票。股票上市前留空，停牌保留提供方估值与交易标记。数据层使用上海当地 15:00 收盘边界。当天全市场尚未发布时，记录可用截止日和未发布日。已上市股票缺少历史交易日、同一交易日原始与复权数据错位或停牌仍有成交时，快照校验失败。
 
-默认行情库为 `runtime/market.duckdb`。`snapshots` 存版本清单，`listings` 存版本内证券信息，`sessions` 存发布的交易日，`bars` 以 `(snapshot_id, date, symbol)` 为主键，`downloads` 记录每次成功获取的时间及有无复用版本。规范化请求、日历、证券信息与行情共同计算 SHA-256，`bs_` 加指纹前 24 位组成版本 ID。完整校验完成后一次事务写入。重复获取相同内容会复用版本，源数据修订会形成新版本。`describe(snapshot_id)` 可读完整指纹、来源、SDK 版本、请求和实际日期、逐股覆盖、停牌和缺失统计。`snapshots()` 按首次发布时间倒序返回。
+用于实验重放的行情切片存于 `runtime/market.duckdb`。`snapshots` 存版本清单，`listings` 存版本内证券信息，`sessions` 存发布的交易日，`bars` 以 `(snapshot_id, date, symbol)` 为主键，`downloads` 记录每次成功获取的时间及有无复用版本。规范化请求、日历、证券信息与行情共同计算 SHA-256，`bs_` 加指纹前 24 位组成版本 ID。完整校验完成后一次事务写入。重复获取相同内容会复用版本，源数据修订会形成新版本。`describe(snapshot_id)` 可读完整指纹、来源、SDK 版本、请求和实际日期、逐股覆盖、停牌和缺失统计。`snapshots()` 按首次发布时间倒序返回。
 
-固定版本能重放采集到的行情。BaoStock 前复权价格可能随权益事件或事后修订改变，采集日早于或等于决策日的历史逐版档案需要从采集开始持续积累。自选股票池也会引入幸存者和选样偏差。将当前八只股票作为历史总体来外推市场收益，需要另外构建对应历史日期的成分股档案。
+固定版本能重放采集到的行情。BaoStock 前复权价格可能随权益事件或事后修订改变，采集日早于或等于决策日的历史逐版档案需要从采集开始持续积累。自选股票池也会引入幸存者和选样偏差。计算全市场统计时，使用选定日期的上市范围，并同时展示应有数和已取得数。
 
 ## 研究会话与技能组合
 
@@ -111,7 +113,7 @@ flowchart LR
 
 用户提交研究问题、`snapshot_id`、评估起止日，还可提供当前草稿与父实验。DeepSeek 通过 function calling 查询快照摘要（`inspect_snapshot`）、父实验（`inspect_parent`）、父实验具体产物（`inspect_artifact`，如权重或成交的末尾几行）和工具定义（`describe_tools`），提交 `propose_plan`。本地校验失败会把错误送回同一轮研究对话，可修改后再次提交。数据或能力缺口可通过 `unsupported_request` 返回。每次提案保存模型标识和调用轨迹。指标、权重、持仓和收益均来自运行后的节点产物。
 
-本地服务提供同步的 HTTP JSON 接口，共用前缀 `/api/v1`。日期为 `YYYY-MM-DD`，POST 请求使用 `Content-Type: application/json`。
+本地 HTTP JSON 共用前缀 `/api/v1`。行情同步、因子同步与独立回测返回可查询的后台任务 ID。日期为 `YYYY-MM-DD`，POST 请求使用 `Content-Type: application/json`。
 
 | 方法和资源 | 请求 | 返回 |
 | --- | --- | --- |
@@ -133,7 +135,7 @@ flowchart LR
 | `GET /skills` | 获取技能简介、使用的工具、版本和指纹 |
 | `GET /sessions`、`POST /sessions` | 列出最近会话或新建会话，新增时可传 `title`、用于继续研究的 `run_id` |
 | `GET /sessions/<id>` | 读取对话、方案、技能、证据引用、历次实验与修订号 |
-| `POST /sessions/<id>/messages` | 必填 `prompt`；可选 `snapshot_id,start,end` 及指定版本映射 `factor_pins`（因子名 → 因子快照 ID）。返回澄清、方案或结果答复 |
+| `POST /sessions/<id>/messages` | 必填 `prompt`；可选 `selected_skills,snapshot_id,start,end` 及指定版本映射 `factor_pins`（因子名 → 因子快照 ID）。返回澄清、方案或结果答复 |
 | `POST /sessions/<id>/execute` | 获取输入并执行最新方案；重复提交已完成的修订返回原运行 |
 | `GET /factors/catalog` | 开源提供方、因子名、来源链接与单位 |
 | `GET /factors/snapshots`、`POST /factors/snapshots` | 查询时可用 `snapshot_id` 过滤；发布时传 `snapshot_id,provider,names` |

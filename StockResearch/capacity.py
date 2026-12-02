@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
+import fcntl
 import json
 import math
 import resource
@@ -224,9 +226,15 @@ def measure_capacity(
     ):
         root = Path(folder)
         db.execute("SET threads = 2")
-        for alias, name in (("m", "market"), ("f", "factors")):
-            db.execute(f"ATTACH {_literal(home / f'{name}.duckdb')} AS {alias} (READ_ONLY)")
-        sample = _materialize_sample(db, factor_snapshot, max_symbols)
+        # ATTACH holds DuckDB's OS read lock until DETACH. Coordinate with the
+        # stores' writers, then release both source files before the RSS subprocesses.
+        with ExitStack() as sources:
+            for alias, name in (("m", "market"), ("f", "factors")):
+                lease = sources.enter_context((home / f"{name}.lock").open("ab"))
+                fcntl.flock(lease, fcntl.LOCK_SH)
+                db.execute(f"ATTACH {_literal(home / f'{name}.duckdb')} AS {alias} (READ_ONLY)")
+                sources.callback(db.execute, f"DETACH {alias}")
+            sample = _materialize_sample(db, factor_snapshot, max_symbols)
         layouts = {}
         for layout in _LAYOUTS:
             empty = _write_layout(

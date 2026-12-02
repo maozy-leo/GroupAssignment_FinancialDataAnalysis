@@ -60,13 +60,14 @@ TOOLS = {
     ),
     "factor": _tool(
         "signal",
-        "从开源因子库取得与当前行情版本匹配的逐日逐股因子。provider 与 name 取自因子目录；"
-        "如 qlib/roc20 或 baostock/pb_mrq。因子保留原始单位及缺失值。可选固定因子版本。",
+        "从本地因子库取得开源或研究者发布的逐日逐股因子。provider 与 name 取自因子目录；"
+        "如 qlib/roc20 或 research/momentum。library_revision 固定本地发布，factor_snapshot_id 固定行情对齐后的快照。",
         {"prices": "market"},
         {
             "provider": {"type": "string", "minLength": 1},
             "name": {"type": "string", "minLength": 1},
             "factor_snapshot_id": {"type": "string", "minLength": 1},
+            "library_revision": {"type": "string", "pattern": "^fl_[0-9a-f]{64}$"},
         },
     ),
     "learn": _tool(
@@ -80,7 +81,9 @@ TOOLS = {
             "feature_4": "signal?",
         },
         {
-            "method": _choice("ridge", "gradient_boosting"),
+            "method": _choice("ridge", "gradient_boosting", "elastic_net"),
+            "elastic_alpha": _number(0.0001, 0.0000001, 1),
+            "l1_ratio": _number(0.5, 0.001, 1),
             "window": _integer(126, 10, 756),
             "horizon": _integer(5, 1, 63),
             "refit_every": _integer(21, 1, 126),
@@ -119,11 +122,13 @@ TOOLS = {
                 "volatility",
                 "ewma",
                 "ar1",
+                "autoregression",
                 "ridge",
                 "capm",
                 "garch",
             ),
             "window": _integer(60, 5, 756),
+            "ar_order": _integer(3, 1, 10),
             "horizon": _integer(5, 1, 63),
             "refit_every": _integer(20, 1, 126),
             "ridge_penalty": _number(2, 0.0001, 10000),

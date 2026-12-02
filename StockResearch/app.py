@@ -12,9 +12,7 @@ from urllib.parse import parse_qs
 from dash import ALL, Dash, Input, Output, State, ctx, dcc, html, no_update
 from dash.exceptions import PreventUpdate
 
-from . import studio_views as studio
-from . import views
-from . import visuals
+from .interface import studio, views, visuals
 
 if TYPE_CHECKING:
     from .service import ResearchService
@@ -35,7 +33,10 @@ def _layout() -> html.Div:
                             dcc.Link(name, href=path, id=f"nav-{key}")
                             for key, name, path in [
                                 ("studio", "研究工作台", "/"),
+                                ("market", "市场行情", "/market"),
                                 ("data", "数据中心", "/data"),
+                                ("skills", "技能库", "/skills"),
+                                ("backtest", "因子回测", "/backtest"),
                                 ("history", "研究历史", "/history"),
                             ]
                         ],
@@ -80,13 +81,29 @@ def create_app(service: ResearchService | None = None) -> Dash:
         title="Quant Lab · 股票研究",
         update_title="Quant Lab · 处理中",
     )
+    from . import market_view
+    from .backtesting import ui as backtesting
+    from .factor_library import ui as factor_library
+    from .interface import data as data_center
+    from .interface import data_api
+    from .skills import ui as skill_views
+
     register_api(app.server, service)
+    data_api.register_api(app.server, service)
+    market_view.register_api(app.server, service)
+    market_view.register_callbacks(app, service)
+    factor_library.register(app, service)
+    backtesting.register(app, service)
+    data_center.register(app, service)
     app.layout = _layout
 
     @app.callback(
         Output("page", "children"),
         Output("nav-studio", "className"),
+        Output("nav-market", "className"),
         Output("nav-data", "className"),
+        Output("nav-skills", "className"),
+        Output("nav-backtest", "className"),
         Output("nav-history", "className"),
         Input("url", "pathname"),
         Input("url", "search"),
@@ -96,7 +113,11 @@ def create_app(service: ResearchService | None = None) -> Dash:
         """Resolve bookmarkable session, market and experiment URLs."""
         path = path or "/"
         q = {k: v[0] for k, v in parse_qs((search or "").lstrip("?")).items()}
-        area = "data" if path == "/data" else "history" if path == "/history" else "studio"
+        area = (
+            path[1:]
+            if path in {"/market", "/data", "/skills", "/backtest", "/history"}
+            else "studio"
+        )
         try:
             if path == "/":
                 page = (
@@ -117,29 +138,13 @@ def create_app(service: ResearchService | None = None) -> Dash:
                     html.Div(studio.history_rows(runs, 150), className="record-list"),
                 ]
             elif path == "/data":
-                snaps = service.snapshots()
-                selected = q.get("snapshot") or (snaps[0]["snapshot_id"] if snaps else None)
-                market = views.data_page(service, snaps, selected)
-                page = [
-                    html.Div(
-                        [
-                            html.H1("数据中心"),
-                            html.P("选择股票行情和因子快照，用同一份数据复现研究。"),
-                        ],
-                        className="heading",
-                    ),
-                    dcc.Interval(id="warehouse-timer", interval=30_000),
-                    html.Div(id="warehouse-summary"),
-                    market[1],
-                    studio.factors(service),
-                    html.Details(
-                        [html.Summary("选择股票与日期"), market[0]],
-                        open=not bool(snaps),
-                        className="catalog",
-                    ),
-                    market[2],
-                    market[3],
-                ]
+                page = data_center.layout(service, q)
+            elif path == "/market":
+                page = market_view.layout(service, q)
+            elif path == "/skills":
+                page = skill_views.layout(q.get("skill"))
+            elif path == "/backtest" and not q.get("run"):
+                page = backtesting.layout(service, q)
             elif path in {"/results", "/signals", "/allocation", "/backtest"}:
                 active = q.get("run") or next(
                     (r["run_id"] for r in service.history() if r["status"] == "completed"), None
@@ -199,7 +204,10 @@ def create_app(service: ResearchService | None = None) -> Dash:
                 page = views.empty("找不到这个页面。")
         except (ValueError, KeyError, RuntimeError) as error:
             page = views.empty(str(error))
-        return page, *["on" if key == area else "" for key in ("studio", "data", "history")]
+        return page, *[
+            "on" if key == area else ""
+            for key in ("studio", "market", "data", "skills", "backtest", "history")
+        ]
 
     @app.callback(
         Output("url", "href"),
@@ -264,6 +272,7 @@ def create_app(service: ResearchService | None = None) -> Dash:
                     start=fields.get("start"),
                     end=fields.get("end"),
                     factor_pins=pinned or None,
+                    selected_skills=fields.get("selected-skills"),
                 )
                 return studio.href("/", session=sid), int(revision or 0) + 1, ""
             if action == "execute":
@@ -326,25 +335,6 @@ def create_app(service: ResearchService | None = None) -> Dash:
                 html.Span(str(error), className="problem"),
             )
 
-    @app.callback(Output("warehouse-summary", "children"), Input("warehouse-timer", "n_intervals"))
-    def warehouse_summary(_tick: int) -> html.Div:
-        """Show durable progress and disk usage while the independent writer runs."""
-        status = service.warehouse_status()
-        if not status["total"]:
-            return html.Div()
-        return views.card(
-            f"沪深 A 股日频仓库 · {status['start']} 至 {status['end']}",
-            views.metrics(
-                [
-                    ("已入库股票", f"{status['complete']:,} / {status['total']:,}"),
-                    ("日线记录", f"{status['bars']:,}"),
-                    ("24 因子宽表行数", f"{status['factor_rows']:,}"),
-                    ("待重试股票", f"{status['failed']:,}"),
-                    ("数据库文件", f"{status['database_bytes'] / 1e9:.2f} GB"),
-                ]
-            ),
-        )
-
     @app.callback(Output("factor-choices", "children"), Input("factor-provider", "value"))
     def factor_choices(provider: str) -> Any:
         available = [row for row in service.factor_catalog() if row["provider"] == provider]
@@ -393,13 +383,24 @@ def create_app(service: ResearchService | None = None) -> Dash:
     def saved_preview(selection: str | None) -> Any:
         return studio.factor_preview(service, selection) if selection else None
 
-    @app.callback(Output("data-body", "children"), Input("data-snap", "value"))
-    def render_data(snapshot: str | None) -> Any:
-        return (
-            views.data_body(service, snapshot)
-            if snapshot
-            else html.P("提交股票池与日期，获取首份行情。")
-        )
+    @app.callback(
+        Output("snap-chart-symbols", "options"),
+        Output("snap-chart-symbols", "value"),
+        Input("data-snap", "value"),
+    )
+    def chart_scope(snapshot: str | None) -> tuple:
+        if not snapshot:
+            return [], []
+        codes = service.snapshot(snapshot)["symbols"]
+        return codes, codes[:8]
+
+    @app.callback(
+        Output("data-body", "children"),
+        Input("snap-chart-symbols", "value"),
+        State("data-snap", "value"),
+    )
+    def render_data(symbols: list[str] | None, snapshot: str | None) -> Any:
+        return views.data_body(service, snapshot, symbols or []) if snapshot else None
 
     @app.callback(
         Output("signal-body", "children"),

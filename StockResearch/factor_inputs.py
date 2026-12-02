@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 import pandas as pd
 
+
 if TYPE_CHECKING:
     from .factors import FactorStore
 
@@ -35,6 +36,7 @@ def bind_factors(
         for key in item["factor_keys"]:
             by_key.setdefault(key, item["factor_snapshot_id"])
 
+    market = store.market.describe(market_id)
     bindings: dict[str, dict] = {}
     needed: dict[str, set[str]] = defaultdict(set)
     for node in nodes:
@@ -48,14 +50,30 @@ def bind_factors(
             old.get("factor_key") != key or old.get("market_snapshot_id") != market_id
         ):
             raise ValueError(f"无法用原实验的因子版本重放节点 {name}。")
-        vintage = (
-            old.get("factor_snapshot_id") or params.get("factor_snapshot_id") or by_key.get(key)
-        )
+        vintage = old.get("factor_snapshot_id") or params.get("factor_snapshot_id")
+        requested = params.get("library_revision")
+        if old.get("library_revision") and requested and old["library_revision"] != requested:
+            raise ValueError(f"节点 {name} 显式发布版本与实验重放记录不一致。")
+        revision = old.get("library_revision") or requested
+        if not vintage and not revision:
+            revision = store.current_library_revision(key, market)
+        if not vintage and revision:
+            vintage = store.materialize(market_id, [key], library_revisions={key: revision})
+        if not vintage:
+            vintage = by_key.get(key)
+        if vintage:
+            meta = store.describe(vintage)
+            actual = meta.get("library_revisions", {}).get(key)
+            if revision and actual != revision:
+                raise ValueError(f"节点 {name} 的因子快照与指定本地发布版本不一致。")
+            revision = actual
         bindings[name] = {
             "factor_key": key,
             "factor_snapshot_id": vintage,
             "market_snapshot_id": market_id,
         }
+        if revision:
+            bindings[name]["library_revision"] = revision
         if not vintage:
             needed[params["provider"]].add(key)
 

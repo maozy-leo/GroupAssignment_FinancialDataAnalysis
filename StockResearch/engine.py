@@ -8,11 +8,17 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
-from .allocation import allocate
-from .execution import ExecutionMarket, backtest
+from .portfolio.allocation import allocate
+from .backtesting.execution import ExecutionMarket, backtest
 from .research_schema import ordered_nodes, tool_catalog, validate_plan
-from .signals import evaluate_signal, forward_returns, long_panel, signal_panel, transform_panel
-from .strategies import strategy_weights
+from .models.signals import (
+    evaluate_signal,
+    forward_returns,
+    long_panel,
+    signal_panel,
+    transform_panel,
+)
+from .portfolio.strategies import strategy_weights
 
 __all__ = ["execute_plan", "validate_plan", "tool_catalog"]
 
@@ -79,7 +85,7 @@ class _Run:
             "optimize_factors",
         }:
             if tool == "optimize_factors":
-                from .factor_optimizer import fit_factor_blend
+                from .models.factor_optimizer import fit_factor_blend
 
                 features = {
                     parent: self.panels[parent]
@@ -99,7 +105,7 @@ class _Run:
                     self.factor_panels[name].reindex_like(self.prices).where(self.prices.notna())
                 )
             elif tool == "learn":
-                from .supervised import fit_forecasts
+                from .models.supervised import fit_forecasts
 
                 features = {
                     parent: self.panels[parent]
@@ -115,7 +121,7 @@ class _Run:
             elif tool == "signal":
                 panel, tables = signal_panel(self.prices, self.opening, params)
             elif tool == "expression":
-                from .expressions import evaluate_formula
+                from .models.expressions import evaluate_formula
 
                 panel = evaluate_formula(params["formula"], self.prices, self.bars)
             elif tool == "transform":

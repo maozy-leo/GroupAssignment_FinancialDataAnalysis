@@ -1,0 +1,173 @@
+{
+  "title": "单因子选股回测",
+  "description": "在同一股票池用同一套费用模型比较因子选股和等权基准，并检验 Rank IC、分组收益。",
+  "version": "1.0.0",
+  "bindings": {
+    "factor": "signal"
+  },
+  "options": {
+    "type": "object",
+    "properties": {
+      "direction": {
+        "type": "string",
+        "enum": [
+          "descending",
+          "ascending"
+        ],
+        "default": "descending"
+      },
+      "top_k": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1000,
+        "default": 5
+      },
+      "frequency": {
+        "type": "string",
+        "enum": [
+          "daily",
+          "weekly",
+          "monthly"
+        ],
+        "default": "monthly"
+      },
+      "max_weight": {
+        "type": "number",
+        "minimum": 0.001,
+        "maximum": 1,
+        "default": 1
+      },
+      "horizon": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 63,
+        "default": 5
+      },
+      "groups": {
+        "type": "integer",
+        "minimum": 2,
+        "maximum": 10,
+        "default": 3
+      },
+      "initial_capital": {
+        "type": "number",
+        "minimum": 1000,
+        "maximum": 1000000000000.0,
+        "default": 1000000
+      },
+      "commission_bps": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 100,
+        "default": 2.5
+      },
+      "minimum_commission": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1000,
+        "default": 5
+      },
+      "slippage_bps": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 100,
+        "default": 5
+      },
+      "max_participation": {
+        "type": "number",
+        "minimum": 0.0001,
+        "maximum": 1,
+        "default": 0.05
+      },
+      "stamp_tax": {
+        "type": "boolean",
+        "default": true
+      }
+    },
+    "additionalProperties": false
+  },
+  "nodes": [
+    {
+      "id": "diagnostics",
+      "tool": "evaluate",
+      "inputs": {
+        "prices": "market",
+        "signal": "$input.factor"
+      },
+      "params": {
+        "horizon": "$option.horizon",
+        "groups": "$option.groups"
+      }
+    },
+    {
+      "id": "selection",
+      "tool": "strategy",
+      "inputs": {
+        "prices": "market",
+        "score": "$input.factor"
+      },
+      "params": {
+        "mode": "equal",
+        "direction": "$option.direction",
+        "top_k": "$option.top_k",
+        "frequency": "$option.frequency",
+        "max_weight": "$option.max_weight"
+      }
+    },
+    {
+      "id": "baseline",
+      "tool": "allocate",
+      "inputs": {
+        "prices": "market"
+      },
+      "params": {
+        "method": "equal",
+        "frequency": "$option.frequency",
+        "max_weight": 1,
+        "lookback": 10
+      }
+    },
+    {
+      "id": "strategy",
+      "tool": "backtest",
+      "inputs": {
+        "prices": "market",
+        "weights": "$node.selection"
+      },
+      "params": {
+        "initial_capital": "$option.initial_capital",
+        "commission_bps": "$option.commission_bps",
+        "minimum_commission": "$option.minimum_commission",
+        "slippage_bps": "$option.slippage_bps",
+        "max_participation": "$option.max_participation",
+        "stamp_tax": "$option.stamp_tax"
+      }
+    },
+    {
+      "id": "benchmark",
+      "tool": "backtest",
+      "inputs": {
+        "prices": "market",
+        "weights": "$node.baseline"
+      },
+      "params": {
+        "initial_capital": "$option.initial_capital",
+        "commission_bps": "$option.commission_bps",
+        "minimum_commission": "$option.minimum_commission",
+        "slippage_bps": "$option.slippage_bps",
+        "max_participation": "$option.max_participation",
+        "stamp_tax": "$option.stamp_tax"
+      }
+    },
+    {
+      "id": "comparison",
+      "tool": "compare",
+      "inputs": {
+        "left": "$node.strategy",
+        "right": "$node.benchmark"
+      },
+      "params": {}
+    }
+  ],
+  "output": "comparison"
+}

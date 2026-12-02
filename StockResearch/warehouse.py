@@ -374,6 +374,41 @@ class MarketWarehouse:
             db.execute("COMMIT")
         return self.status()
 
+    def progress_state(self, progress: dict) -> str:
+        """Describe the live historical download and its final coverage verification.
+
+        Args:
+            progress: Queue and date totals returned by status().
+
+        Returns:
+            downloading, supervised, awaiting_audit, verified or paused.
+            A completed download requires matching audited rows, symbols and dates.
+        """
+        import fcntl
+
+        for name, state in (("sync.lock", "downloading"), ("backfill.lock", "supervised")):
+            lease_path = self.directory / name
+            if lease_path.is_file():
+                with lease_path.open("rb") as lease:
+                    try:
+                        fcntl.flock(lease, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        return state
+        if not progress["total"] or progress["complete"] != progress["total"]:
+            return "paused"
+        audit_path = self.directory / "audit.json"
+        if audit_path.is_file():
+            audit = json.loads(audit_path.read_text(encoding="utf-8"))
+            if (
+                audit.get("verified")
+                and audit.get("verified_symbols") == progress["total"]
+                and audit.get("bar_rows") == progress["bars"]
+                and audit.get("start") == progress["start"]
+                and audit.get("end") == progress["end"]
+            ):
+                return "verified"
+        return "awaiting_audit"
+
     def status(self) -> dict:
         """Return durable symbol/row counts and individual failures, including a live download."""
         with self._connection() as db:
@@ -696,6 +731,48 @@ class MarketWarehouse:
                 raise
         return self.status()
 
+    def retry_symbol(self, symbol: str) -> dict:
+        """Verify and publish a single failed partition alongside an existing full queue.
+
+        Args:
+            symbol: Registered A-share identifier with a previous failure.
+
+        Returns:
+            Whether the retry inserted rows, their count, and the stock code.
+            A committed symbol is idempotent and makes no further provider requests.
+        """
+        code = _normalized_symbols([symbol])[0]
+        with self._connection() as db:
+            row = db.execute(
+                """SELECT status,universe_listing,bar_count,start_day::VARCHAR,
+                end_day::VARCHAR FROM jobs CROSS JOIN settings WHERE symbol=?""",
+                [code],
+            ).fetchone()
+            if row and row[0] == "complete":
+                return {"symbol": code, "inserted": False, "bars": row[2]}
+            if not row or row[0] != "failed" or not row[1]:
+                raise ValueError("仅支持重试清单内已失败的证券分区。")
+            calendar = [
+                r[0]
+                for r in db.execute("SELECT date::VARCHAR FROM sessions ORDER BY date").fetchall()
+            ]
+        try:
+            block = _download(
+                [code],
+                row[3],
+                row[4],
+                {"listings": {code: json.loads(row[1])}, "sessions": calendar},
+            )
+        except (ProviderError, ValueError) as error:
+            with self._connection(write=True) as db:
+                db.execute(
+                    "UPDATE jobs SET error=?,updated_at=current_timestamp WHERE symbol=? AND status='failed'",
+                    [str(error), code],
+                )
+            raise
+        inserted = self._publish(block)
+        return {"symbol": code, "inserted": bool(inserted), "bars": len(block.bars)}
+
     def read(
         self,
         symbols: list[str],
@@ -897,6 +974,8 @@ class MarketWarehouse:
             }
             if source:
                 entry["snapshot_source"] = source
+            if listing.get("adjustment_evidence"):
+                entry["adjustment_evidence"] = listing["adjustment_evidence"]
             lineage[code] = entry
         with self._connection(write=True) as db:
             db.execute(

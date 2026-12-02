@@ -1,0 +1,79 @@
+{
+  "title": "提升树因子组合",
+  "description": "用两项上游逐股因子滚动拟合并预测下一持有期收益。",
+  "version": "1.0.0",
+  "bindings": {
+    "first": "signal",
+    "second": "signal"
+  },
+  "options": {
+    "type": "object",
+    "properties": {
+      "window": {
+        "type": "integer",
+        "minimum": 10,
+        "maximum": 756,
+        "default": 126
+      },
+      "horizon": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 63,
+        "default": 5
+      },
+      "refit_every": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 126,
+        "default": 21
+      },
+      "min_observations": {
+        "type": "integer",
+        "minimum": 10,
+        "maximum": 5000,
+        "default": 40
+      },
+      "trees": {
+        "type": "integer",
+        "minimum": 5,
+        "maximum": 200,
+        "default": 50
+      },
+      "max_depth": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 6,
+        "default": 2
+      },
+      "learning_rate": {
+        "type": "number",
+        "minimum": 0.001,
+        "maximum": 1,
+        "default": 0.05
+      }
+    },
+    "additionalProperties": false
+  },
+  "nodes": [
+    {
+      "id": "score",
+      "tool": "learn",
+      "inputs": {
+        "prices": "market",
+        "feature_1": "$input.first",
+        "feature_2": "$input.second"
+      },
+      "params": {
+        "method": "gradient_boosting",
+        "window": "$option.window",
+        "horizon": "$option.horizon",
+        "refit_every": "$option.refit_every",
+        "min_observations": "$option.min_observations",
+        "trees": "$option.trees",
+        "max_depth": "$option.max_depth",
+        "learning_rate": "$option.learning_rate"
+      }
+    }
+  ],
+  "output": "score"
+}

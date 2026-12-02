@@ -1,7 +1,7 @@
 {
   "title": "预测收益或风险",
   "description": "用滚动时间序列模型得到逐日、逐股的收益或风险预测，可接入权重估计。",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "bindings": {},
   "options": {
     "type": "object",
@@ -17,7 +17,8 @@
           "capm",
           "momentum",
           "reversal",
-          "trend"
+          "trend",
+          "autoregression"
         ]
       },
       "window": {
@@ -25,6 +26,21 @@
         "default": 60,
         "minimum": 5,
         "maximum": 756
+      },
+      "ar_order": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 10
+      },
+      "horizon": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 63
+      },
+      "refit_every": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 126
       }
     },
     "additionalProperties": false
@@ -38,7 +54,10 @@
       },
       "params": {
         "method": "$option.method",
-        "window": "$option.window"
+        "window": "$option.window",
+        "ar_order": "$option.ar_order",
+        "horizon": "$option.horizon",
+        "refit_every": "$option.refit_every"
       }
     }
   ],

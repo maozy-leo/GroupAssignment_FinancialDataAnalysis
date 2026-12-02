@@ -10,6 +10,8 @@
 
 完整标识由来源前缀和因子名组成，例如 `baostock.pb_mrq`、`qlib.roc20`、`ta.rsi14`。[BaoStock 日频字段说明](https://baostock.com/mainContent?file=DailyUpdates.md) · [Qlib Alpha158 定义](https://github.com/microsoft/qlib/blob/v0.9.7/qlib/contrib/data/loader.py) · [ta 原生实现](https://github.com/bukosabino/ta/tree/0.11.0)
 
+历史仓宽表固化以上 24 列。本地因子目录另提供 `ta.ema20` 和 `ta.williams_r14`，支持按需同步，还可登记和发布任意 `research.*` 因子。每项定义带说明、公式、单位、版本、来源、可用时点约定。可用 `fl_` 版本在研究图和独立回测之间共享同一次发布。[因子库协议与发布示例](factor_library/README.md)
+
 ## 调用示例
 
 ```python
@@ -24,7 +26,7 @@ metadata = store.describe(factor_id)
 pb = store.panel(factor_id, "baostock.pb_mrq", market_id)
 ```
 
-`materialize` 会重新读取选中的提供方，完成数据验证后原子发布。相同行情、定义、计算版本与数值可复用同一 ID。每个清单含 `market_snapshot_id`、市场指纹、因子定义与单位、来源链接、版本、覆盖率、发布时间与全文 SHA-256。数值按日期、股票、因子键保存在行情库旁的 `factors.duckdb`。回放和跨期检验可以只读取 `panel`，其输出的行与列和指定行情完全对齐。不同市场快照的数据不能混接。
+`materialize` 优先复用与行情匹配的本地因子版本和已入库观测，按需获取或计算，然后验证并原子发布。相同行情、定义、计算版本与数值可复用同一 ID。每个清单含 `market_snapshot_id`、市场指纹、因子定义与单位、来源链接、版本、覆盖率、发布时间与全文 SHA-256。数值按日期、股票、因子键保存在行情库旁的 `factors.duckdb`。回放和跨期检验可以只读取 `panel`，其输出的行与列和指定行情完全对齐。不同市场快照的数据不能混接。
 
 ## 时点与质量
 

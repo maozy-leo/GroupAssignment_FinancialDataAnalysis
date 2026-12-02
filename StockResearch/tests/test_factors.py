@@ -15,6 +15,7 @@ import pandas as pd
 from StockResearch.factor_sources import local_values, remote_values
 from StockResearch.factors import FactorStore
 from StockResearch.market import DEFAULT_DB, StockMarket
+from StockResearch.tests.market_fixture import copy_archive
 
 
 class CatalogTests(unittest.TestCase):
@@ -40,11 +41,27 @@ class StockFactorTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         if not DEFAULT_DB.is_file():
             raise unittest.SkipTest("请先获取至少 60 个交易日的股票行情。")
-        cls.market = StockMarket()
+        # Supplier-refresh tests exercise a standalone price archive. A live workspace
+        # may now also own a warehouse export that correctly serves the same IDs locally.
+        cls.archive = TemporaryDirectory()
+        cls.addClassCleanup(cls.archive.cleanup)
+        root = Path(cls.archive.name)
+        for source in [DEFAULT_DB, DEFAULT_DB.with_name("factors.duckdb")]:
+            if source.is_file():
+                copy_archive(source, root)
+        cls.market = StockMarket(root / DEFAULT_DB.name)
         snapshots = [item for item in cls.market.snapshots() if item["session_count"] > 60]
         if not snapshots:
             raise unittest.SkipTest("需含至少 60 个交易日的股票快照。")
-        cls.market_id = snapshots[0]["snapshot_id"]
+        valued = {
+            item["market_snapshot_id"]
+            for item in FactorStore(cls.market).snapshots()
+            if "baostock.pb_mrq" in item["factor_keys"]
+        }
+        cls.market_id = next(
+            (item["snapshot_id"] for item in snapshots if item["snapshot_id"] in valued),
+            snapshots[0]["snapshot_id"],
+        )
         bars = cls.market.bars(cls.market_id)
         bars["date"] = bars["date"].astype("datetime64[ns]")
         cls.bars = bars.set_index(["date", "symbol"]).sort_index()
@@ -52,6 +69,11 @@ class StockFactorTests(unittest.TestCase):
     def setUp(self) -> None:
         location = TemporaryDirectory()
         self.addCleanup(location.cleanup)
+        self.enterContext(
+            patch(
+                "StockResearch.provider_session._LOCK_PATH", Path(location.name) / "provider.lock"
+            )
+        )
         self.store = FactorStore(self.market, Path(location.name) / "factors.duckdb")
 
     def test_freeze_reopen_and_prevent_cross_vintage_reads(self) -> None:

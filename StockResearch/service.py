@@ -14,7 +14,7 @@ from datetime import date, datetime, timezone
 from functools import cached_property
 from importlib.metadata import version
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import duckdb
 import pandas as pd
@@ -26,6 +26,11 @@ from .factors import FactorStore
 from .market import StockMarket
 from .research_schema import ordered_nodes
 from .studio import ResearchStudio
+
+
+if TYPE_CHECKING:
+    from .datahub import DataHub
+    from .workspace.jobs import WorkspaceJobs
 
 
 ROOT = Path(__file__).resolve().parent
@@ -63,19 +68,23 @@ def _code_signature() -> str:
     """Fingerprint the financial implementation so later changes are visible in history."""
     digest = hashlib.sha256()
     for name in (
-        "allocation",
+        "portfolio/allocation",
         "engine",
-        "execution",
-        "expressions",
+        "backtesting/execution",
+        "models/expressions",
         "factor_inputs",
-        "factor_optimizer",
+        "models/factor_optimizer",
         "factor_sources",
         "factors",
         "market",
         "research_schema",
-        "signals",
-        "strategies",
-        "supervised",
+        "models/signals",
+        "portfolio/strategies",
+        "models/supervised",
+        "models/autoregression",
+        "factor_library/store",
+        "factor_library/definitions",
+        "datahub/factors",
     ):
         source = ROOT / f"{name}.py"
         digest.update(source.name.encode())
@@ -106,6 +115,20 @@ class ResearchService:
 
     def _connect(self) -> sqlite3.Connection:
         return sqlite3.connect(self.database, isolation_level=None, timeout=25)
+
+    @cached_property
+    def jobs(self) -> WorkspaceJobs:
+        """Open the durable background task journal for this workspace."""
+        from .workspace.jobs import WorkspaceJobs
+
+        return WorkspaceJobs(self.directory)
+
+    @cached_property
+    def hub(self) -> DataHub:
+        """Open the local history and latest-session data interface."""
+        from .datahub import DataHub
+
+        return DataHub(self.directory)
 
     @cached_property
     def factors(self) -> FactorStore:
@@ -160,6 +183,8 @@ class ResearchService:
         if path.is_file():
             manifest = json.loads(path.read_text(encoding="utf-8"))
             stocks.update({row["symbol"]: row["name"] for row in manifest["listings"]})
+        if (self.directory / "datahub" / "daily.duckdb").is_file():
+            stocks.update(self.hub.archived_stock_names())
         return [{"symbol": code, "name": name} for code, name in sorted(stocks.items())]
 
     def warehouse_status(self) -> dict:
@@ -198,12 +223,7 @@ class ResearchService:
         Returns:
             Price snapshot ID. Factor requests reuse the same partition provenance.
         """
-        from .warehouse import MarketWarehouse
-
-        folder = self.directory / "warehouse"
-        if not (folder / "market.duckdb").is_file():
-            raise ValueError("本地全市场仓库尚未初始化。")
-        return MarketWarehouse(folder).publish_subset(
+        return self.hub.publish_subset(
             self.market,
             symbols,
             start,
@@ -226,13 +246,15 @@ class ResearchService:
         Returns:
             An immutable market snapshot ID for the research graph.
         """
-        from .warehouse import MarketWarehouse
+        from .datahub import LocalCoverageError
 
-        folder = self.directory / "warehouse"
-        if (folder / "market.duckdb").is_file() and MarketWarehouse(folder).covers(
-            symbols, start, end
-        ):
-            return self.warehouse_subset(symbols, start, end)
+        if (self.directory / "warehouse" / "market.duckdb").is_file() or (
+            self.directory / "datahub" / "daily.duckdb"
+        ).is_file():
+            try:
+                return self.warehouse_subset(symbols, start, end)
+            except LocalCoverageError:
+                pass
         return self.refresh(symbols, start, end)
 
     def snapshots(self) -> list[dict]:
@@ -243,9 +265,17 @@ class ResearchService:
         """Read per-symbol source coverage, adjustments and audit information."""
         return self.market.describe(snapshot_id)
 
-    def prices(self, snapshot_id: str) -> pd.DataFrame:
-        """Read adjusted close observations [dates, symbols] for this immutable vintage."""
-        return self.market.prices(snapshot_id)
+    def prices(self, snapshot_id: str, symbols: list[str] | None = None) -> pd.DataFrame:
+        """Read adjusted closes from an immutable research snapshot.
+
+        Args:
+            snapshot_id: Market snapshot defining dates and securities.
+            symbols: Optional subset of its stock codes.
+
+        Returns:
+            Adjusted close matrix [exchange dates, selected stocks].
+        """
+        return self.market.prices(snapshot_id, symbols)
 
     def refresh(
         self,
@@ -388,6 +418,7 @@ class ResearchService:
         start: str | None = None,
         end: str | None = None,
         factor_pins: dict[str, str] | None = None,
+        selected_skills: list[str] | None = None,
     ) -> dict:
         """Ask the online Agent for a new plan, a revision or an evidence-backed answer."""
         return self.studio.respond(
@@ -397,6 +428,7 @@ class ResearchService:
             start,
             end,
             factor_pins=factor_pins,
+            selected_skills=selected_skills,
         )
 
     def execute_session(self, session_id: str) -> dict:
@@ -416,6 +448,154 @@ class ResearchService:
             if unknown:
                 raise ValueError(f"当前因子目录找不到 {', '.join(sorted(unknown))}。")
 
+    def _discovery_members(self, day: str) -> tuple[pd.DataFrame, str | None]:
+        """Join the dated A-share roster to its most recent eligible industry vintage."""
+        members = self.hub.symbols(day)
+        sectors = self.hub.sector_history(day, day)
+        vintage = None if sectors.empty else sectors["as_of"].max().date().isoformat()
+        known = sectors.loc[sectors["industry"].fillna("").ne(""), ["symbol", "industry", "date"]]
+        joined = members.merge(
+            known.rename(columns={"date": "industry_source_date"}),
+            on="symbol",
+            how="left",
+            validate="one_to_one",
+        )
+        joined["industry_source_date"] = pd.to_datetime(joined.industry_source_date).dt.strftime(
+            "%Y-%m-%d"
+        )
+        return joined, vintage
+
+    def inspect_local_market(self, as_of: str | None = None) -> dict:
+        """Summarize actually observed sessions, dated classification and history progress.
+
+        Args:
+            as_of: Optional last eligible calendar day in YYYY-MM-DD format.
+
+        Returns:
+            Market coverage on the last observed session, observed price date range, industry
+            counts among that session's members, and current historical partition progress.
+        """
+        detail = self.hub.day(as_of)
+        day = detail["date"]
+        status = self.warehouse_status()
+        progress = {
+            key: status[key] for key in ("start", "end", "total", "complete", "pending", "failed")
+        }
+        result = {
+            **detail,
+            "historical_partition_progress_today": progress,
+            "observed_start": None,
+            "observed_end": day,
+            "industry_vintage": None,
+            "industries": {},
+        }
+        if not day:
+            return result
+        daily_dates = [d for d in self.hub.side.dates() if d <= day]
+        if self.hub.history:
+            with self.hub.history._connection() as db:
+                first_day = db.execute(
+                    "SELECT min(date)::VARCHAR FROM bars WHERE date<=?", [day]
+                ).fetchone()[0]
+            if first_day:
+                daily_dates.append(first_day)
+        members, vintage = self._discovery_members(day)
+        return {
+            **result,
+            "observed_start": min(daily_dates, default=None),
+            "industry_vintage": vintage,
+            "industries": members.industry.value_counts().sort_index().to_dict(),
+        }
+
+    def search_local_stocks(
+        self,
+        as_of: str | None = None,
+        query: str = "",
+        industry: str = "",
+        limit: int = 40,
+        offset: int = 0,
+        historical_partitions_only: bool = False,
+    ) -> dict:
+        """Search a verified session roster with as-of classifications and explicit page totals.
+
+        Args:
+            as_of: Optional last eligible trading or calendar date.
+            query: Case-insensitive literal substring of a stock code or company name.
+            industry: Literal substring of the dated provider classification, e.g. J66.
+            limit: Maximum page size between 1 and 100.
+            offset: Offset in stable stock-code order after filtering.
+            historical_partitions_only: Limit to stocks whose historical warehouse job has
+                completed today. This flag describes local availability rather than past eligibility.
+
+        Returns:
+            Page items, matching total, next offset, and separate counts for the full daily
+            roster, actual quotes, classified members and completed historical partitions.
+        """
+        if type(limit) is not int or not 1 <= limit <= 100 or type(offset) is not int or offset < 0:
+            raise ValueError("limit 需为 1..100 的整数，offset 需为非负整数。")
+        if not isinstance(query, str) or not isinstance(industry, str):
+            raise ValueError("query 和 industry 应为文本。")
+        if not isinstance(historical_partitions_only, bool):
+            raise ValueError("historical_partitions_only 应为布尔值。")
+        detail = self.hub.day(as_of)
+        day = detail["date"]
+        result = {
+            **detail,
+            "matched_total": 0,
+            "returned": 0,
+            "offset": offset,
+            "next_offset": None,
+            "industry_vintage": None,
+            "historical_partition_count": 0,
+            "items": [],
+        }
+        if not day:
+            return result
+        members, vintage = self._discovery_members(day)
+        historical = set()
+        if self.hub.history:
+            with self.hub.history._connection() as db:
+                historical = {
+                    r[0]
+                    for r in db.execute(
+                        "SELECT symbol FROM jobs WHERE status='complete'"
+                    ).fetchall()
+                }
+        members["historical_partition_complete"] = members.symbol.isin(historical)
+        history_count = int(members.historical_partition_complete.sum())
+        if detail["complete"]:
+            members["quote_observed"] = True
+        else:
+            actual = self.hub.factors(
+                None,
+                day,
+                day,
+                ["baostock.pb_mrq"],
+            )
+            members["quote_observed"] = members.symbol.isin(actual.symbol)
+        needle = query.strip().casefold()
+        matched = members.loc[
+            (
+                members.symbol.str.casefold().str.contains(needle, regex=False)
+                | members.name.fillna("").str.casefold().str.contains(needle, regex=False)
+            )
+            & members.industry.fillna("")
+            .str.casefold()
+            .str.contains(industry.strip().casefold(), regex=False)
+        ]
+        if historical_partitions_only:
+            matched = matched.loc[matched.historical_partition_complete]
+        page = matched.sort_values("symbol").iloc[offset : offset + limit]
+        return {
+            **result,
+            "industry_vintage": vintage,
+            "historical_partition_count": history_count,
+            "matched_total": len(matched),
+            "returned": len(page),
+            "next_offset": offset + len(page) if offset + len(page) < len(matched) else None,
+            "items": json.loads(page.to_json(orient="records")),
+        }
+
     def _research_context(
         self,
         snapshot_id: str | None,
@@ -432,6 +612,8 @@ class ResearchService:
             "snapshot": self.snapshot(snapshot_id) if snapshot_id else {},
             "current_plan": plan,
             "factor_catalog": self.factor_catalog(),
+            "inspect_local_market": self.inspect_local_market,
+            "search_local_stocks": self.search_local_stocks,
         }
         if not parent_run_id:
             return context, None

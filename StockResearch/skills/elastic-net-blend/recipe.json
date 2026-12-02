@@ -1,0 +1,72 @@
+{
+  "title": "Elastic Net 因子组合",
+  "description": "用两项上游逐股因子滚动拟合并预测下一持有期收益。",
+  "version": "1.0.0",
+  "bindings": {
+    "first": "signal",
+    "second": "signal"
+  },
+  "options": {
+    "type": "object",
+    "properties": {
+      "window": {
+        "type": "integer",
+        "minimum": 10,
+        "maximum": 756,
+        "default": 126
+      },
+      "horizon": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 63,
+        "default": 5
+      },
+      "refit_every": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 126,
+        "default": 21
+      },
+      "min_observations": {
+        "type": "integer",
+        "minimum": 10,
+        "maximum": 5000,
+        "default": 40
+      },
+      "elastic_alpha": {
+        "type": "number",
+        "minimum": 1e-07,
+        "maximum": 1,
+        "default": 0.0001
+      },
+      "l1_ratio": {
+        "type": "number",
+        "minimum": 0.001,
+        "maximum": 1,
+        "default": 0.5
+      }
+    },
+    "additionalProperties": false
+  },
+  "nodes": [
+    {
+      "id": "score",
+      "tool": "learn",
+      "inputs": {
+        "prices": "market",
+        "feature_1": "$input.first",
+        "feature_2": "$input.second"
+      },
+      "params": {
+        "method": "elastic_net",
+        "window": "$option.window",
+        "horizon": "$option.horizon",
+        "refit_every": "$option.refit_every",
+        "min_observations": "$option.min_observations",
+        "elastic_alpha": "$option.elastic_alpha",
+        "l1_ratio": "$option.l1_ratio"
+      }
+    }
+  ],
+  "output": "score"
+}

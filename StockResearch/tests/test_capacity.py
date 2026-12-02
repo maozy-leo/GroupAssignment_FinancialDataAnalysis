@@ -1,16 +1,56 @@
 """Read-only size and memory measurements over published observations."""
 
 from pathlib import Path
+import fcntl
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import duckdb
 
 from StockResearch.capacity import measure_capacity
-from StockResearch.market import DEFAULT_DB
+from StockResearch.factors import FactorStore
+from StockResearch.market import DEFAULT_DB, StockMarket
 
 
 class CapacityTests(unittest.TestCase):
+    def test_source_leases_end_before_sizing_temporary_layouts(self) -> None:
+        """A size benchmark leaves the shared workspace available to writers after sampling."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ("market", "factors"):
+            with duckdb.connect(str(folder / f"{name}.duckdb")) as db:
+                db.execute("CREATE TABLE marker(id INTEGER)")
+
+        def assert_leases(shared: bool) -> None:
+            for name in ("market", "factors"):
+                with (folder / f"{name}.lock").open("ab") as lease:
+                    if shared:
+                        with self.assertRaises(BlockingIOError):
+                            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    else:
+                        fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        def sample(db: duckdb.DuckDBPyConnection, snapshot: str | None, count: int) -> dict:
+            self.assertTrue(
+                {"m", "f"} <= {row[1] for row in db.sql("PRAGMA database_list").fetchall()}
+            )
+            assert_leases(True)
+            return {"stock_days": 1}
+
+        def sizing(db: duckdb.DuckDBPyConnection, *args: object) -> None:
+            self.assertFalse(
+                {"m", "f"} & {row[1] for row in db.sql("PRAGMA database_list").fetchall()}
+            )
+            assert_leases(False)
+            raise StopIteration
+
+        with (
+            patch("StockResearch.capacity._materialize_sample", side_effect=sample),
+            patch("StockResearch.capacity._write_layout", side_effect=sizing),
+            self.assertRaises(StopIteration),
+        ):
+            measure_capacity(folder, 1)
+
     def test_missing_inputs_and_invalid_scope(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             empty_directory = Path(folder)
@@ -26,7 +66,7 @@ class CapacityTests(unittest.TestCase):
         factor_path = DEFAULT_DB.with_name("factors.duckdb")
         if not DEFAULT_DB.is_file() or not factor_path.is_file():
             self.skipTest("标定测试需本地行情与真实因子快照。")
-        with duckdb.connect(str(factor_path), read_only=True) as source:
+        with FactorStore(StockMarket(DEFAULT_DB), factor_path)._connection() as source:
             snapshot = source.execute(
                 "SELECT 1 FROM factor_snapshots WHERE json_array_length(metadata,'$.factor_keys') > 1"
                 " LIMIT 1"
