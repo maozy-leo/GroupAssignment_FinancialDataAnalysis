@@ -1,0 +1,161 @@
+{
+  "name": "滚动股票预测与趋势过滤",
+  "nodes": [
+    {
+      "id": "custom_factor",
+      "tool": "expression",
+      "inputs": {
+        "prices": "market"
+      },
+      "params": {
+        "formula": "rank(ret(close, 20)) - rank(std(ret(close, 1), 20))"
+      }
+    },
+    {
+      "id": "custom_rank",
+      "tool": "transform",
+      "inputs": {
+        "signal": "custom_factor"
+      },
+      "params": {
+        "method": "rank"
+      }
+    },
+    {
+      "id": "ar1_forecast",
+      "tool": "signal",
+      "inputs": {
+        "prices": "market"
+      },
+      "params": {
+        "horizon": 5,
+        "method": "ar1",
+        "refit_every": 5,
+        "window": 60
+      }
+    },
+    {
+      "id": "ar1_rank",
+      "tool": "transform",
+      "inputs": {
+        "signal": "ar1_forecast"
+      },
+      "params": {
+        "method": "rank"
+      }
+    },
+    {
+      "id": "gbdt_forecast",
+      "tool": "learn",
+      "inputs": {
+        "feature_1": "custom_rank",
+        "feature_2": "ar1_rank",
+        "prices": "market"
+      },
+      "params": {
+        "horizon": 5,
+        "max_depth": 2,
+        "method": "gradient_boosting",
+        "refit_every": 21,
+        "trees": 20,
+        "window": 126
+      }
+    },
+    {
+      "id": "ma60_gate",
+      "tool": "expression",
+      "inputs": {
+        "prices": "market"
+      },
+      "params": {
+        "formula": "close - mean(close, 60)"
+      }
+    },
+    {
+      "id": "gate_weights",
+      "tool": "strategy",
+      "inputs": {
+        "prices": "market",
+        "score": "gbdt_forecast",
+        "gate": "ma60_gate"
+      },
+      "params": {
+        "frequency": "weekly",
+        "gross_exposure": 1,
+        "max_weight": 0.25,
+        "mode": "equal",
+        "threshold": 0,
+        "top_k": 4
+      }
+    },
+    {
+      "id": "ew_weights",
+      "tool": "allocate",
+      "inputs": {
+        "prices": "market"
+      },
+      "params": {
+        "frequency": "monthly",
+        "max_weight": 0.3,
+        "method": "equal"
+      }
+    },
+    {
+      "id": "bt_gate",
+      "tool": "backtest",
+      "inputs": {
+        "prices": "market",
+        "weights": "gate_weights"
+      },
+      "params": {
+        "commission_bps": 2.5,
+        "initial_capital": 1000000,
+        "max_participation": 0.05,
+        "minimum_commission": 5,
+        "other_fee_bps": 0.1,
+        "risk_free_rate": 0.02,
+        "slippage_bps": 5,
+        "stamp_tax": true
+      }
+    },
+    {
+      "id": "bt_ew",
+      "tool": "backtest",
+      "inputs": {
+        "prices": "market",
+        "weights": "ew_weights"
+      },
+      "params": {
+        "commission_bps": 2.5,
+        "initial_capital": 1000000,
+        "max_participation": 0.05,
+        "minimum_commission": 5,
+        "other_fee_bps": 0.1,
+        "risk_free_rate": 0.02,
+        "slippage_bps": 5,
+        "stamp_tax": true
+      }
+    },
+    {
+      "id": "cmp_gate_vs_ew",
+      "tool": "compare",
+      "inputs": {
+        "left": "bt_gate",
+        "right": "bt_ew"
+      },
+      "params": {}
+    },
+    {
+      "id": "rank_ic_5d",
+      "tool": "evaluate",
+      "inputs": {
+        "prices": "market",
+        "signal": "gbdt_forecast"
+      },
+      "params": {
+        "groups": 3,
+        "horizon": 5
+      }
+    }
+  ]
+}

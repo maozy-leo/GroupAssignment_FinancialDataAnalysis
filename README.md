@@ -1,4 +1,13 @@
-# Financial Data Analysis Group Assignment
+# 衡序研究 · A 股量化研究 Agent
+
+当前开发入口为 **StockResearch**。在工作台用自然语言或节点编辑器定义因子和预测，把结果接入组合优化，在同一份真实股票行情上回测、比较并派生新实验。
+
+[启动与使用](StockResearch/README.md) · [系统设计与接口](StockResearch/DESIGN.md) · [量化计算口径](StockResearch/METHODOLOGY.md)
+
+<details>
+<summary>查看仓库早期课程项目和历史文档</summary>
+
+## Financial Data Analysis Group Assignment
 
 期末项目为可本地运行的量化研究 Agent，包含组合优化、策略回测、波动预测和股债综合实验。[启动与使用](FinalProject/README.md) · [实证报告](FinalProject/项目报告.md) · [系统设计](docs/期末量化研究Agent系统设计.md)
 
@@ -178,3 +187,5 @@ python -m unittest discover \
 - 分析图表使用 Plotly；交互 HTML 及依赖资源随仓库提供，报告静态图保存在 `Assignment1/figures/`。
 - 日期统一使用 `YYYY-MM-DD`，收益率和利率在计算中使用小数口径，展示时转换为百分比。
 - 同一资产在不同模块中使用一致的名称和颜色。
+
+</details>
