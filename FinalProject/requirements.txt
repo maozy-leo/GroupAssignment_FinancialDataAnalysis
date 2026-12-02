@@ -1,0 +1,12 @@
+dash==4.4.1
+plotly==7.0.0
+duckdb==1.5.5
+numpy==2.4.6
+pandas==3.0.5
+scipy==1.17.1
+statsmodels==0.15.0
+scikit-learn==1.9.0
+openai==3.5.0
+python-dotenv==1.2.3
+jsonschema>=4,<5
+ipykernel>=6,<8

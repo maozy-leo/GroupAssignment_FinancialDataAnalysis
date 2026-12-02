@@ -15,3 +15,6 @@ __pycache__/
 *.duckdb.wal
 *.duckdb.tmp
 *.log
+
+# Local research jobs and generated ledgers
+FinalProject/runs/
