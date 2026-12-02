@@ -1,0 +1,40 @@
+{
+  "title": "价格与收益平稳性检验",
+  "description": "对选定窗口的对数价格或收益并列进行 ADF 与 KPSS 检验。",
+  "version": "1.0.0",
+  "bindings": {},
+  "options": {
+    "type": "object",
+    "properties": {
+      "window": {
+        "type": "integer",
+        "minimum": 30,
+        "maximum": 756,
+        "default": 126
+      },
+      "series": {
+        "type": "string",
+        "enum": [
+          "log_return",
+          "log_price"
+        ],
+        "default": "log_return"
+      }
+    },
+    "additionalProperties": false
+  },
+  "nodes": [
+    {
+      "id": "estimate",
+      "tool": "stationarity",
+      "inputs": {
+        "prices": "market"
+      },
+      "params": {
+        "window": "$option.window",
+        "series": "$option.series"
+      }
+    }
+  ],
+  "output": "estimate"
+}

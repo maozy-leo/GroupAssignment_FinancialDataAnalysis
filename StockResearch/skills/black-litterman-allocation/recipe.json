@@ -1,0 +1,75 @@
+{
+  "title": "Black–Litterman 观点配置",
+  "description": "把预测收益或截面分数作为逐股观点，与等权参考组合的均衡收益结合后生成有约束的权重。",
+  "version": "1.0.0",
+  "bindings": {
+    "alpha": "signal"
+  },
+  "options": {
+    "type": "object",
+    "properties": {
+      "lookback": {
+        "type": "integer",
+        "minimum": 10,
+        "maximum": 756,
+        "default": 60
+      },
+      "frequency": {
+        "type": "string",
+        "enum": [
+          "monthly",
+          "weekly",
+          "daily"
+        ],
+        "default": "monthly"
+      },
+      "view_confidence": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1,
+        "default": 0.5
+      },
+      "alpha_mode": {
+        "type": "string",
+        "enum": [
+          "annual_return",
+          "rank"
+        ],
+        "default": "annual_return"
+      },
+      "risk_aversion": {
+        "type": "number",
+        "minimum": 0.01,
+        "maximum": 1000,
+        "default": 4.0
+      },
+      "max_weight": {
+        "type": "number",
+        "minimum": 0.001,
+        "maximum": 1,
+        "default": 0.35
+      }
+    },
+    "additionalProperties": false
+  },
+  "nodes": [
+    {
+      "id": "estimate",
+      "tool": "allocate",
+      "inputs": {
+        "prices": "market",
+        "alpha": "$input.alpha"
+      },
+      "params": {
+        "lookback": "$option.lookback",
+        "frequency": "$option.frequency",
+        "view_confidence": "$option.view_confidence",
+        "alpha_mode": "$option.alpha_mode",
+        "risk_aversion": "$option.risk_aversion",
+        "max_weight": "$option.max_weight",
+        "method": "black_litterman"
+      }
+    }
+  ],
+  "output": "estimate"
+}

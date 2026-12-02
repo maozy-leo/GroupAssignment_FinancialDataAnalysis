@@ -6,6 +6,8 @@ import numpy as np
 import pandas as pd
 from scipy.optimize import minimize
 
+from .views import posterior_returns
+
 
 def _solve(
     expected: np.ndarray,
@@ -169,6 +171,7 @@ def allocate(
     window = params["lookback"]
     previous = pd.Series(0.0, index=prices.columns)
     records = []
+    view_history = []
     estimates = []
     batches = []
     for day in decision_dates(prices.index, start, params["frequency"]):
@@ -206,6 +209,27 @@ def allocate(
                 expected = params["risk_free_rate"] + centered.to_numpy() * params["alpha_strength"]
             else:
                 expected = signal.to_numpy()
+        if params["method"] == "black_litterman":
+            prior, posterior = posterior_returns(
+                cov,
+                expected,
+                params["view_confidence"],
+                params["risk_aversion"],
+                params["risk_free_rate"],
+            )
+            view_history.append(
+                pd.DataFrame(
+                    {
+                        "date": day,
+                        "symbol": columns,
+                        "prior": prior,
+                        "view": expected,
+                        "posterior": posterior,
+                        "confidence": params["view_confidence"],
+                    }
+                )
+            )
+            expected = posterior
         allocation = _solve(expected, cov, params)
         planned_vol = float(np.sqrt(allocation @ cov @ allocation))
         target_vol = params["target_volatility"]
@@ -262,6 +286,7 @@ def allocate(
     matrix["correlation"] = (cov / np.outer(deviation, deviation)).flatten()
     matrix["date"] = last_estimate
     return pd.DataFrame(batches), {
+        **({"views": pd.concat(view_history, ignore_index=True)} if view_history else {}),
         "weights": details,
         "diagnostics": diag,
         "covariance": matrix,

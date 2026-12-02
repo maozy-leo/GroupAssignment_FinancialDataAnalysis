@@ -411,6 +411,15 @@ def results(
             className="section-row",
         )
     ]
+    for node in views.node_ids(run, "stationarity"):
+        tests = service.table(rid, node, "stationarity")
+        body.append(
+            views.card(
+                "期末平稳性检验",
+                views.table(tests, 25),
+                extra=html.Small("ADF 原假设为存在单位根，KPSS 原假设为水平平稳。"),
+            )
+        )
     if ledgers:
         nav = pd.concat(
             [service.table(rid, k, "nav").assign(strategy=k) for k in ledgers], ignore_index=True

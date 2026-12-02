@@ -75,7 +75,11 @@ class _Run:
     def step(self, node: dict) -> None:
         tool, params, inputs, name = node["tool"], node["params"], node["inputs"], node["id"]
         tables: dict[str, pd.DataFrame] = {}
-        if tool in {
+        if tool == "stationarity":
+            from StockResearch.models.distribution import stationarity_diagnostics
+
+            tables = stationarity_diagnostics(self.prices, params["window"], params["series"])
+        elif tool in {
             "signal",
             "expression",
             "transform",
@@ -83,6 +87,7 @@ class _Run:
             "learn",
             "factor",
             "optimize_factors",
+            "tail_risk",
         }:
             if tool == "optimize_factors":
                 from StockResearch.models.factor_optimizer import fit_factor_blend
@@ -97,6 +102,12 @@ class _Run:
                     self.opening,
                     features,
                     params,
+                )
+            elif tool == "tail_risk":
+                from StockResearch.models.distribution import historical_tail
+
+                panel, tables = historical_tail(
+                    self.prices, params["window"], params["probability"]
                 )
             elif tool == "factor":
                 if name not in self.factor_panels:

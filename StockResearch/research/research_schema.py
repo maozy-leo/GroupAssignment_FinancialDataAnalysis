@@ -38,6 +38,18 @@ def _tool(
 
 
 TOOLS = {
+    "tail_risk": _tool(
+        "signal",
+        "逐股估计每日历史模拟预期损失 ES。高值代表尾部损失更大，低风险选股应按升序。输出当日 VaR、ES、偏度、超额峰度及 JB 检验。",
+        {"prices": "market"},
+        {"window": _integer(126, 20, 756), "probability": _number(0.05, 0.01, 0.25)},
+    ),
+    "stationarity": _tool(
+        "diagnostics",
+        "对期末各股的连续对数价格或对数收益做 ADF 与 KPSS 检验，附一阶自相关、实际样本及缺失原因。",
+        {"prices": "market"},
+        {"window": _integer(126, 30, 756), "series": _choice("log_return", "log_price")},
+    ),
     "optimize_factors": _tool(
         "signal",
         "仅用已到期的截面 Rank IC 估计因子均值与收缩协方差，在单因子上限和多头约束下滚动求解组合。输入为已统一好坏方向的因子，输出逐股综合信号、因子权重和拟合审计。",
@@ -186,6 +198,7 @@ TOOLS = {
                 "min_variance",
                 "risk_parity",
                 "max_sharpe",
+                "black_litterman",
             ),
             "frequency": _choice("weekly", "daily", "monthly"),
             "lookback": _integer(60, 10, 756),
@@ -193,6 +206,7 @@ TOOLS = {
             "top_k": _integer(3, 1, 1000),
             "risk_aversion": _number(4, 0.01, 1000),
             "alpha_mode": _choice("rank", "annual_return"),
+            "view_confidence": _number(0.5, 0, 1),
             "alpha_strength": _number(0.12, 0, 2),
             "cov_shrinkage": _number(0.20, 0, 1),
             "target_volatility": _number(0, 0, 3),
@@ -309,6 +323,9 @@ def ordered_nodes(plan: dict) -> list[dict]:
                 raise ValueError(f"节点 {name} 的因子输入须互不重复。")
             if registered[name]["params"]["max_weight"] * len(factors) < 1 - 1e-10:
                 raise ValueError(f"节点 {name} 的单因子上限不足以构成满权重组合。")
+        if tool == "allocate" and registered[name]["params"]["method"] == "black_litterman":
+            if "alpha" not in inputs:
+                raise ValueError(f"节点 {name} 的 Black–Litterman 配置需要上游 alpha 观点。")
         if tool == "expression":
             from StockResearch.expressions import validate_formula
 

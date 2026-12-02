@@ -501,6 +501,9 @@ def signal_body(service: ResearchService, run: dict, key: str) -> list:
                 className="grid-even",
             )
         )
+    if "tail_distribution" in run["artifacts"].get(key, []):
+        tails = service.table(run["run_id"], key, "tail_distribution")
+        learning.append(card("期末尾部损失与收益分布", table(tails, 20)))
     if "factor_weights" in run["artifacts"].get(key, []):
         weights = service.table(run["run_id"], key, "factor_weights")
         learning.append(
@@ -647,6 +650,21 @@ def allocation_body(service: ResearchService, run: dict, key: str) -> list:
                     ),
                 ],
                 className="grid-even",
+            )
+        )
+    if "views" in run["artifacts"].get(key, []):
+        forecasts = service.table(rid, key, "views")
+        additional.append(
+            card(
+                "逐股后验预期年收益",
+                graph(
+                    visuals.line_chart(
+                        forecasts,
+                        "posterior",
+                        "symbol",
+                        True,
+                    )
+                ),
             )
         )
     if "decisions" in run["artifacts"].get(key, []):

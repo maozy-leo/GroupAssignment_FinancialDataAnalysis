@@ -40,3 +40,6 @@ Agent 可把本轮已构建的片段作为 `{"use":"value_momentum"}` 写入提�
 | 线性稀疏组合 | `elastic-net-blend` | 两个逐股因子 | 预测收益、系数与拟合日期 |
 | 非线性因子组合 | `tree-factor-blend` | 两个逐股因子 | 预测收益、重要性与拟合日期 |
 | 因子收益与选股检验 | `factor-backtest` | 一个逐股因子 | 策略和基准净值、成交、Rank IC 与分组收益 |
+| 历史尾部风险 | `historical-tail-risk` | 复权日线 | 单日 ES 信号，期末 VaR、偏度、超额峰度和 JB 检验 |
+| 平稳性与自相关 | `stationarity-tests` | 对数价格或收益 | ADF、KPSS、滞后阶数、样本长度和边界标识 |
+| Black–Litterman 观点配置 | `black-litterman-allocation` | 上游预测或截面分数 | 逐期先验、观点、后验和受约束的目标仓位 |

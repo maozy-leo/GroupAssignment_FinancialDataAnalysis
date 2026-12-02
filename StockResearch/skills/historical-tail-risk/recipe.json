@@ -1,0 +1,38 @@
+{
+  "title": "历史尾部风险",
+  "description": "以日收益最差一段的平均损失估计逐股 ES，比较 VaR、偏度与尾部厚度。",
+  "version": "1.0.0",
+  "bindings": {},
+  "options": {
+    "type": "object",
+    "properties": {
+      "window": {
+        "type": "integer",
+        "minimum": 20,
+        "maximum": 756,
+        "default": 126
+      },
+      "probability": {
+        "type": "number",
+        "minimum": 0.01,
+        "maximum": 0.25,
+        "default": 0.05
+      }
+    },
+    "additionalProperties": false
+  },
+  "nodes": [
+    {
+      "id": "estimate",
+      "tool": "tail_risk",
+      "inputs": {
+        "prices": "market"
+      },
+      "params": {
+        "window": "$option.window",
+        "probability": "$option.probability"
+      }
+    }
+  ],
+  "output": "estimate"
+}

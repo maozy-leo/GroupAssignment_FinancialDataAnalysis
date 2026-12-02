@@ -99,7 +99,7 @@ def selection_rules(plan: dict) -> list[dict]:
         elif (
             tool == "allocate"
             and "alpha" in ports
-            and params["method"] in {"top_k", "mean_variance", "max_sharpe"}
+            and params["method"] in {"top_k", "mean_variance", "max_sharpe", "black_litterman"}
         ):
             score, multiplier = ports["alpha"], 1
             criterion = (

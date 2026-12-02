@@ -70,6 +70,8 @@ def _code_signature() -> str:
     digest = hashlib.sha256()
     for name in (
         "portfolio/allocation",
+        "portfolio/views",
+        "models/distribution",
         "research/engine",
         "backtesting/execution",
         "models/expressions",
@@ -94,7 +96,7 @@ def _code_signature() -> str:
 
 
 def _libraries() -> dict[str, str]:
-    return {name: version(name) for name in ("numpy", "pandas", "scipy", "duckdb", "scikit-learn")}
+    return {name: version(name) for name in ("numpy", "pandas", "scipy", "duckdb", "scikit-learn", "statsmodels")}
 
 
 class ResearchService:
