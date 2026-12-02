@@ -46,6 +46,17 @@ def register_api(server: Flask, service: Any) -> None:
     def overview() -> Response:
         return jsonify(MarketReader(service.directory).overview(_date()))
 
+    @api.get("/stock-map")
+    def stock_map() -> Response:
+        return jsonify(
+            MarketReader(service.directory).stock_map(
+                _date(True),
+                industry=request.args.get("industry"),
+                order=request.args.get("order", "amount"),
+                search=request.args.get("search", ""),
+            )
+        )
+
     @api.get("/stocks/<symbol>")
     def stock(symbol: str) -> Response:
         return jsonify(

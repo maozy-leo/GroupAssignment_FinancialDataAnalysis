@@ -16,10 +16,18 @@ from typing import Any
 from ..agent import AgentError, _connection
 
 
-REVISION = "market-close-editor/2"
+REVISION = "market-close-editor/3"
 SYSTEM = (
     "你是单独负责沪深股票收盘简报的编辑。根据给出的当天实测横截面，原创写一段简洁的中文综述。"
     "请把市场广度、中位数、成交、行业等观测中确实相关的现象联系起来，说明它们如何共同描述当天。"
+    "采用收盘编辑视角：首句回答多数股票收涨还是收跌，或成交主要分布在哪一侧。"
+    "若提供 participation，在同一分母口径下比较上涨家数占比与上涨股票成交额占比，"
+    "只有两项方向明显不同时才称背离；两项比例的差别不能推出大盘股、小盘股或资金偏好。"
+    "第二句补充不同层面的事实，如已分类行业间的差异和成分数量。行业数量太少时不做排名。"
+    "若同时提供 participation 与 median，首句优先比较 participation 中的两个比例，"
+    "用日常中文说清：多少股票上涨，这些股票贡献了多少成交。勿写“同向、广度方向”等抽象词。"
+    "每句至多两个带数字的字段（行业全名可带行业代码），避免堆叠家数、涨幅和中位数。"
+    "第二句选择一个不同角度，例如行业领先者的成分数量；支持证据不足时即可收笔。"
     "每句只表达能被自己引用证据直接推出的观察；避免复写表格、空话与形容词堆砌。"
     "可以不带数字。若写数字、比率、日期或股票代码，只能插入证据提供的 {证据编号.字段} 占位符，"
     "字段已包括单位，勿重复单位，勿自行写阿拉伯数字、中文数量、约数、倍数或换算。"
@@ -93,9 +101,25 @@ def _evidence(report: dict) -> dict[str, dict]:
             },
         },
     }
+    if report.get("missing_amount"):
+        missing = report["missing_amount"]
+        facts["turnover"]["headline"] = f"已取得的成交额合计 {report['amount'] / 1e8:,.2f} 亿元"
+        facts["turnover"]["text"] += f"其中 {missing:,} 只缺少有效成交额，金额仅合计已取得的数值。"
+    if report.get("advancing_amount_share") is not None and report["advance_ratio"] is not None:
+        count_share = report["advance_ratio"]
+        amount_share = report["advancing_amount_share"]
+        facts["participation"] = {
+            "headline": f"上涨股票占可比样本成交额的 {amount_share:.1%}",
+            "text": (
+                f"在正常交易且前收有效的 {report['eligible']:,} 只股票中，上涨家数占 {count_share:.1%}。"
+                f"同一组股票的成交额合计 {report['eligible_amount'] / 1e8:,.2f} 亿元，"
+                f"其中上涨股票成交额占 {amount_share:.1%}。成交额按每笔交易统计，无法推断资金流向。"
+            ),
+            "values": {"count_share": f"{count_share:.1%}", "amount_share": f"{amount_share:.1%}"},
+        }
     if expected is not None:
         facts["coverage"]["values"]["expected"] = f"{expected:,} 只"
-    if report["top10_amount_share"] is not None:
+    if report["top10_amount_share"] is not None and not report.get("missing_amount"):
         share = report["top10_amount_share"]
         facts["concentration"] = {
             "headline": f"成交额最高的 {min(10, observed)} 只占样本成交额 {share:.1%}",
@@ -220,6 +244,13 @@ def _checked_sentence(
         return value
 
     rendered = re.sub(r"(亿元|亿股|只|元|%)\s*\1", r"\1", SLOT.sub(bind, text)) + "。"
+    numerical_fields = [
+        value
+        for slot, value in bindings.items()
+        if not slot.endswith(("name", "symbol")) and re.search(r"\d", value)
+    ]
+    if len(numerical_fields) > 2:
+        raise ValueError("每句最多使用两个数值字段，请保留最有解释力的比较。")
     return {"text": rendered, "evidence_ids": refs, "template": text, "value_bindings": bindings}
 
 

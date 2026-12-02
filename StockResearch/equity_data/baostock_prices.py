@@ -1,0 +1,161 @@
+"""Request only missing raw closes for disclosed share counts through the shared BaoStock session."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import socket
+from time import sleep
+
+import baostock as bs
+import pandas as pd
+
+from ..feeds.baostock_feed import _login, _query_rows
+from ..feeds.provider_session import provider_session_lock
+from ..storage.warehouse_backfill import _current_stop
+from .gap_prices import available_closes
+from .store import EquityStore
+
+
+@dataclass(frozen=True)
+class MissingWindow:
+    symbol: str
+    days: tuple[str, ...]
+
+
+def missing_windows(store: EquityStore, start: str, end: str) -> list[MissingWindow]:
+    """Plan only missing stock-dates, splitting whenever a known exchange session intervenes.
+
+    Args:
+        store: Local stock capital workspace.
+        start: Inclusive first session bound.
+        end: Inclusive last session bound.
+
+    Returns:
+        Ordered disjoint source queries whose entire exchange-day range actually needs prices.
+    """
+    calendar = {day: index for index, day in enumerate(store.hub.sessions(start, end))}
+    with store.connect() as db:
+        candidates = db.execute(
+            """SELECT i.symbol,d.date FROM disclosure_intervals i JOIN days d
+            ON d.date BETWEEN i.valid_from AND i.valid_to ANTI JOIN capital c ON c.symbol=i.symbol AND c.date=d.date
+            WHERE d.date BETWEEN ? AND ? AND i.total_shares IS NOT NULL AND i.circulating_a_shares IS NOT NULL""",
+            [start, end],
+        ).df()
+        examined = {
+            (r[0], r[1], r[2])
+            for r in db.execute(
+                "SELECT symbol,start_date::VARCHAR,end_date::VARCHAR FROM baostock_price_checks"
+            ).fetchall()
+        }
+    if candidates.empty:
+        return []
+    prices = available_closes(
+        store,
+        start,
+        end,
+        sorted(candidates.symbol.unique()),
+    )
+    gaps = candidates.merge(
+        prices[["symbol", "date"]],
+        on=["symbol", "date"],
+        how="left",
+        indicator=True,
+    )
+    gaps = gaps.loc[gaps._merge.eq("left_only")].sort_values(["symbol", "date"])
+    plans = []
+    for symbol, stock in gaps.groupby("symbol"):
+        dates = stock.date.dt.strftime("%Y-%m-%d")
+        groups = dates.map(calendar).diff().ne(1).cumsum()
+        for _, chunk in dates.groupby(groups):
+            days = tuple(chunk)
+            if (symbol, days[0], days[-1]) not in examined:
+                plans.append(MissingWindow(symbol, days))
+    return plans
+
+
+def fetch_window(window: MissingWindow) -> pd.DataFrame:
+    """Read genuine dated unadjusted BaoStock closes for one contiguous missing window."""
+    code = window.symbol[-2:].lower() + "." + window.symbol[:6]
+    raw = _query_rows(
+        bs.query_history_k_data_plus,
+        code,
+        "date,code,close,adjustflag",
+        start_date=window.days[0],
+        end_date=window.days[-1],
+        frequency="d",
+        adjustflag="3",
+    )
+    if (
+        not raw.code.eq(code).all()
+        or not raw.adjustflag.eq("3").all()
+        or raw.date.duplicated().any()
+    ):
+        raise ValueError("BaoStock 补价代码、复权标记或日期唯一性不符合要求。")
+    if not raw.date.isin(window.days).all():
+        raise ValueError("BaoStock 补价返回了请求窗口外的日期。")
+    raw["close"] = pd.to_numeric(raw.close.replace("", None), errors="raise")
+    if raw.close.dropna().le(0).any():
+        raise ValueError("BaoStock 返回非正收盘价。")
+    return raw.assign(symbol=window.symbol).dropna(subset=["close"])[
+        ["date", "symbol", "close"]
+    ]
+
+
+def fill_baostock_prices(store: EquityStore, start: str, end: str) -> dict:
+    """Fetch missing valuations' closes in bounded shared sessions, releasing the provider slot regularly.
+
+    Args:
+        store: Local warehouse with verified historical listings.
+        start: Inclusive first date.
+        end: Inclusive last date.
+
+    Returns:
+        Number of requested stock-days, windows and published actual closes for this invocation.
+    """
+    plan = missing_windows(store, start, end)
+    required = sum(len(window.days) for window in plan)
+    print(f"需核实 {len(plan)} 个窗口、{required} 个股票日。", flush=True)
+    received = 0
+    old_timeout = socket.getdefaulttimeout()
+    socket.setdefaulttimeout(25)
+    try:
+        for index in range(0, len(plan), 8):
+            with provider_session_lock():
+                history = store.hub.history
+                if history:
+                    stop = _current_stop(history, history.status())
+                    if stop:
+                        raise ValueError(f"已有 BaoStock 停止标记：{stop['message']}")
+                _login()
+                try:
+                    for window in plan[index : index + 8]:
+                        frame = fetch_window(window)
+                        with store.connect(write=True) as db:
+                            db.begin()
+                            if len(frame):
+                                db.register("observed", frame)
+                                db.execute(
+                                    "INSERT OR IGNORE INTO baostock_gap_prices BY NAME SELECT * FROM observed"
+                                )
+                            db.execute(
+                                "INSERT OR REPLACE INTO baostock_price_checks VALUES(?,?,?,?,?,now())",
+                                [
+                                    window.symbol,
+                                    window.days[0],
+                                    window.days[-1],
+                                    len(window.days),
+                                    len(frame),
+                                ],
+                            )
+                            db.commit()
+                        received += len(frame)
+                finally:
+                    bs.logout()
+            sleep(0.2)
+    finally:
+        socket.setdefaulttimeout(old_timeout)
+    return {
+        "requested_windows": len(plan),
+        "requested_stock_days": required,
+        "observed": received,
+    }

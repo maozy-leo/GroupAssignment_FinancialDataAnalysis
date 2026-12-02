@@ -25,6 +25,8 @@ def layout(service: ResearchService, query: dict[str, str]) -> list:
     Returns:
         Local data browser, factor library and reproducible research exports.
     """
+    from ..equity_data.ui import section as capital_section
+
     latest = service.hub.day().get("date")
     job = service.jobs.latest("sync_market_day")
     snaps = service.snapshots()
@@ -72,6 +74,7 @@ def layout(service: ResearchService, query: dict[str, str]) -> list:
             dcc.Store(id="hub-page", data=1),
             dcc.Loading(html.Div(id="hub-rows"), delay_show=180),
         ),
+        capital_section(service, query),
         factors_ui.layout(service),
         html.Details(
             [html.Summary("研究快照与版本"), *legacy],
@@ -122,6 +125,14 @@ def register(app: Dash, service: ResearchService) -> None:
                     "awaiting_publication": "供应商尚未发布完整截面",
                 }.get(result.get("sync_state"), "同步已结束")
                 feedback = f"{result.get('waiting_for') or result.get('date') or ''}　{state}"
+                capital = result.get("equity_capital")
+                if capital:
+                    if capital["state"] == "failed":
+                        feedback += f"。股本市值同步失败，可重试。{capital.get('error', '')}"
+                    elif capital["state"] == "unpublished":
+                        feedback += "。股本市值来源尚未发布该日数据。"
+                    else:
+                        feedback += f"。股本市值已归档 {capital['observed']:,}/{capital['expected']:,} 只。"
         states = {
             "downloading": "下载中",
             "supervised": "等待续传或审计",

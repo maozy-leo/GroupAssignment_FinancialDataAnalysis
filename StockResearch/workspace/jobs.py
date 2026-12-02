@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 
-OPERATIONS = {"sync_market_day", "factor_backtest", "sync_library_factors"}
+OPERATIONS = {"sync_market_day", "factor_backtest", "sync_library_factors", "newsroom_refresh"}
 
 
 def _now() -> str:
@@ -158,7 +158,21 @@ class WorkspaceJobs:
                 if row["operation"] == "sync_market_day":
                     from ..datahub import DataHub
 
+                    include_capital = payload.pop("include_capital", not payload.get("as_of"))
                     result = DataHub(self.directory).sync_latest(**payload)
+                    if include_capital and result.get("date") and result.get("observed"):
+                        from ..equity_data import sync_latest
+
+                        try:
+                            result["equity_capital"] = sync_latest(self.directory, result["date"])
+                        except Exception as error:
+                            # Prices already have an atomic publication independent of this provider.
+                            result["equity_capital"] = {"state": "failed", "error": str(error)}
+                elif row["operation"] == "newsroom_refresh":
+                    from ..newsroom.desk import NewsDesk
+                    from ..service import ResearchService
+
+                    result = NewsDesk(ResearchService(self.directory)).refresh(**payload)
                 elif row["operation"] == "sync_library_factors":
                     from ..service import ResearchService
 

@@ -16,6 +16,7 @@ from ..agent import AgentError
 from ..visuals import finish
 from .analytics import BREADTH_BINS, INDUSTRY_METHOD, MarketReader
 from .brief import MarketBriefAgent
+from .heatmaps import map_graph, sector_card, stock_card
 
 
 UP, DOWN, FLAT = "#b84f43", "#21755c", "#87918a"
@@ -31,8 +32,8 @@ def _notice(message: str) -> html.P:
     return html.P(message, className="muted", role="status")
 
 
-def _money(value: float) -> str:
-    return f"{value / 1e8:,.2f} 亿"
+def _money(value: float | None) -> str:
+    return "—" if value is None else f"{value / 1e8:,.2f} 亿"
 
 
 def _percent(value: float | None) -> str:
@@ -47,66 +48,6 @@ def _detail_link(
 ) -> dcc.Link:
     target = urlencode({"date": day, "tab": key, key: selected})
     return dcc.Link(label, href=f"/market?{target}")
-
-
-def _rank(
-    title: str,
-    rows: list[dict],
-    day: str,
-    *,
-    industry: bool = False,
-) -> html.Div:
-    if not rows:
-        return views.card(title, _notice("该交易日在此分组暂无可用记录。"))
-    body = []
-    for row in rows[:8]:
-        key = "industry" if industry else "stock"
-        value = row["industry"] if industry else row["symbol"]
-        label = value if industry else (row.get("name") or value)
-        body.append(
-            html.Tr(
-                [
-                    html.Td(
-                        _detail_link(
-                            label,
-                            day,
-                            key,
-                            value,
-                        )
-                    ),
-                    html.Td(f"{row['observed']} 只" if industry else value),
-                    html.Td(
-                        _percent(row["change"]),
-                        style={
-                            "color": UP
-                            if (row["change"] or 0) > 0
-                            else DOWN
-                            if (row["change"] or 0) < 0
-                            else FLAT
-                        },
-                    ),
-                    html.Td(_money(row["amount"])),
-                ]
-            )
-        )
-    headings = [
-        "行业" if industry else "股票",
-        "已覆盖" if industry else "代码",
-        "涨跌幅",
-        "成交额",
-    ]
-    return views.card(
-        title,
-        html.Div(
-            html.Table(
-                [
-                    html.Thead(html.Tr([html.Th(value) for value in headings])),
-                    html.Tbody(body),
-                ]
-            ),
-            className="scroll-table",
-        ),
-    )
 
 
 def _overview(report: dict) -> html.Div:
@@ -131,8 +72,6 @@ def _overview(report: dict) -> html.Div:
         )
     )
     amounts.update_yaxes(title_text="成交额（亿元）")
-    day = report["date"]
-    industries = report["industries"]
     return html.Div(
         [
             views.metrics(
@@ -151,6 +90,8 @@ def _overview(report: dict) -> html.Div:
                     ("成交总额", _money(report["amount"])),
                 ]
             ),
+            sector_card(report),
+            stock_card(report),
             html.Div(
                 [
                     views.card(
@@ -161,38 +102,19 @@ def _overview(report: dict) -> html.Div:
                     views.card(
                         "成交额分布",
                         views.graph(finish(amounts)),
-                        _notice("横轴按个股当日成交额分组，悬停可看股票数。"),
+                        _notice(
+                            "横轴按个股当日有效成交额分组，悬停可看股票数。"
+                            + (
+                                f"{report['missing_amount']:,} 只缺少有效成交额，未参与分组。"
+                                if report["missing_amount"]
+                                else ""
+                            )
+                        ),
                     ),
                 ],
                 className="grid-even",
             ),
-            html.Div(
-                [
-                    _rank("个股领涨", report["gainers"], day),
-                    _rank("个股领跌", report["losers"], day),
-                ],
-                className="grid-even",
-            ),
-            html.Div(
-                [
-                    _rank(
-                        "行业涨幅前列",
-                        [r for r in industries if r["change"] > 0],
-                        day,
-                        industry=True,
-                    ),
-                    _rank(
-                        "行业跌幅前列",
-                        [r for r in reversed(industries) if r["change"] < 0],
-                        day,
-                        industry=True,
-                    ),
-                ],
-                className="grid-even",
-            ),
-            _notice(
-                f"行业按当时已知分类等权计算，停牌计零。{report['classified']:,} 只股票有行业标签，分类记录最近日期为 {report['classification_date'] or '暂无'}。"
-            ),
+            _notice("涨跌幅按当日收盘相对交易所前收计算；热力图仅为选定交易日的已覆盖行情。"),
         ]
     )
 
@@ -261,6 +183,67 @@ def _chart(rows: list[dict], *, industry: bool) -> go.Figure:
     return figure
 
 
+def _capital_panel(series: dict) -> html.Div:
+    """Render same-window capital observations with explicit source and gap coverage.
+
+    Args:
+        series: Local market capitalizations in yuan, aligned to requested exchange sessions.
+
+    Returns:
+        Optional Plotly lines in hundreds of millions of yuan and inspectable missing dates.
+    """
+    fields = {
+        "total_market_cap": ("总市值", "#365a88"),
+        "circulating_a_market_cap": ("流通 A 股市值", "#b2742e"),
+    }
+    total = series["requested_sessions"]
+    observed = series["observed_sessions"]
+    counts = series["valid_counts"]
+    missing = series["missing_dates"]
+    details = [
+        _notice(
+            f"东方财富 · {series['start']} 至 {series['end']} · 窗口 {total} 个市场交易日，"
+            f"已归档 {observed} 日，缺行 {len(missing)} 日。"
+            f"总市值有值 {counts['total_market_cap']} 日，流通 A 股市值有值 {counts['circulating_a_market_cap']} 日。"
+        ),
+    ]
+    if any(counts.values()):
+        figure = go.Figure()
+        for field, (label, color) in fields.items():
+            if not counts[field]:
+                continue
+            figure.add_scatter(
+                x=[row["date"] for row in series["rows"]],
+                y=[row[field] / 1e8 if row[field] is not None else None for row in series["rows"]],
+                name=label,
+                mode="lines+markers",
+                line={
+                    "color": color,
+                    "width": 2,
+                    "dash": "dash" if field == "circulating_a_market_cap" else "solid",
+                },
+                marker={"size": 4},
+                connectgaps=False,
+                hovertemplate="%{y:,.2f} 亿元<extra>%{fullData.name}</extra>",
+            )
+        figure = finish(figure, 300)
+        figure.update_xaxes(type="category", nticks=9)
+        figure.update_yaxes(title_text="市值（亿元）", tickformat=",.2f")
+        details.append(views.graph(figure))
+    else:
+        details.append(_notice("该股在所选窗口暂时没有可绘制的市值观测。"))
+    if missing:
+        details.append(
+            html.Details(
+                [
+                    html.Summary(f"查看 {len(missing)} 个无该股归档记录的交易日"),
+                    html.P("、".join(missing), className="muted"),
+                ]
+            )
+        )
+    return html.Div(details)
+
+
 def layout(service: Any, query: dict | None = None) -> html.Div:
     """Build the market screen with independent deep links by date, stock and industry.
 
@@ -285,6 +268,7 @@ def layout(service: Any, query: dict | None = None) -> html.Div:
                     html.Div(
                         [html.H1("市场行情"), html.P("沪深普通 A 股 · 收盘日线", className="muted")]
                     ),
+                    dcc.Link("最新市场舆情 →", href="/news", className="mv-news-link"),
                     views.field(
                         "交易日期",
                         dcc.DatePickerSingle(
@@ -370,30 +354,37 @@ def _series_controls(report: dict, links: dict, key: str) -> html.Div:
 
 def _brief_article(result: dict) -> html.Article:
     """Render each editorial sentence with local anchors to the exact observations it cites."""
+    observations = result["observations"]
+    references = {item["id"]: (i, item["headline"]) for i, item in enumerate(observations, 1)}
     sentences = []
     for sentence in result.get("summary", []):
-        links = [
-            html.A(f"[{key}]", href=f"#mv-evidence-{key}", title=f"查看 {key} 的当日证据")
+        cited = [
+            html.A(
+                f"[{references[key][0]}]",
+                href=f"#mv-evidence-{key}",
+                title=references[key][1],
+            )
             for key in sentence["evidence_ids"]
         ]
-        sentences.append(html.Span([sentence["text"], html.Sup(links), " "]))
+        sentences.append(html.Span([sentence["text"], html.Sup(cited), " "]))
     return html.Article(
         [
             html.H2(result["headline"]),
-            html.P(result["coverage"]),
-            html.P(sentences) if sentences else _notice("本次显示已核验的当日事实。"),
+            html.P(result["coverage"], className="mv-brief-scope"),
+            html.P(sentences, className="mv-brief-copy")
+            if sentences
+            else _notice("本次显示已核验的当日事实。"),
             html.H4("当日证据"),
-            html.Ul(
+            html.Ol(
                 [
                     html.Li(
                         [
-                            html.Code(item["id"] + " "),
                             html.Strong(item["headline"] + "　"),
                             item["text"],
                         ],
                         id=f"mv-evidence-{item['id']}",
                     )
-                    for item in result["observations"]
+                    for item in observations
                 ]
             ),
             html.Small(
@@ -446,6 +437,130 @@ def register_callbacks(app: Dash, service: Any) -> None:
         return html.Div([note, body])
 
     @app.callback(
+        Output("mv-map-sector", "value"),
+        Input("mv-sector-map", "clickData"),
+        prevent_initial_call=True,
+    )
+    def sector_selection(click: dict | None) -> str:
+        if not click or not click.get("points"):
+            raise PreventUpdate
+        key = click["points"][0].get("id")
+        if not key:
+            raise PreventUpdate
+        return key
+
+    @app.callback(
+        Output("mv-stock-map-area", "children"),
+        Output("mv-sector-entry", "children"),
+        Input("mv-map-sector", "value"),
+        Input("mv-map-order", "value"),
+        Input("mv-map-search", "value"),
+        State("mv-date", "date"),
+    )
+    def stock_map_area(
+        industry: str | None,
+        order: str,
+        search: str | None,
+        day: str,
+    ) -> tuple:
+        link = (
+            _detail_link(
+                f"查看「{industry}」日线 →",
+                day,
+                "industry",
+                industry,
+            )
+            if industry
+            else None
+        )
+        try:
+            sample = MarketReader(service.directory).stock_map(
+                day,
+                industry,
+                order,
+                search or "",
+            )
+        except (ValueError, FileNotFoundError) as error:
+            return _notice(str(error)), link
+
+        rows = sample["rows"]
+        reason_labels = {
+            "suspended": "停牌",
+            "no_change": "价格或前收缺失",
+            "missing_amount": "成交额缺失或异常",
+            "zero_amount": "零成交额",
+        }
+        reasons = "，".join(
+            f"{reason_labels[key]} {n:,} 只" for key, n in sample["excluded"].items() if n
+        )
+        if not rows:
+            return _notice(
+                f"匹配 {sample['observed']:,} 只，没有可绘制的股票。"
+                + (f"未绘制原因：{reasons}。" if reasons else "可清除搜索或更改行业。")
+            ), link
+        share = sample["displayed_amount"] / sample["amount"]
+        coverage = (
+            f"匹配 {sample['observed']:,} 只，有有效涨跌和正成交额 {sample['eligible']:,} 只。"
+            f"显示 {len(rows)} 只，占可绘制股票成交额的 {share:.1%}。点选色块可打开个股日线。"
+        )
+        if reasons:
+            coverage += f"未绘制原因：{reasons}。"
+        options = [
+            {"label": f"{row['name'] or row['symbol']}　{row['symbol']}", "value": row["symbol"]}
+            for row in rows
+        ]
+        return html.Div(
+            [
+                map_graph(rows, False),
+                html.Small(coverage),
+                html.Div(
+                    [
+                        dcc.Dropdown(
+                            id="mv-map-stock",
+                            options=options,
+                            placeholder="选择图中股票",
+                            clearable=True,
+                        ),
+                        html.Div(id="mv-stock-entry", **{"aria-live": "polite"}),
+                    ],
+                    className="mv-map-selection",
+                ),
+            ]
+        ), link
+
+    @app.callback(
+        Output("mv-map-stock", "value"),
+        Input("mv-stock-map", "clickData"),
+        prevent_initial_call=True,
+    )
+    def select_stock(click: dict | None) -> str:
+        if not click or not click.get("points"):
+            raise PreventUpdate
+        key = click["points"][0].get("id")
+        if not key:
+            raise PreventUpdate
+        return key
+
+    @app.callback(
+        Output("mv-stock-entry", "children"),
+        Input("mv-map-stock", "value"),
+        State("mv-map-stock", "options"),
+        State("mv-date", "date"),
+    )
+    def stock_entry(symbol: str | None, options: list[dict], day: str) -> Any:
+        if not symbol:
+            return None
+        selected = next((option["label"] for option in options if option["value"] == symbol), None)
+        if not selected:
+            return None
+        return _detail_link(
+            f"查看 {selected} 日线 →",
+            day,
+            "stock",
+            symbol,
+        )
+
+    @app.callback(
         Output("mv-stock", "options"),
         Input("mv-stock", "search_value"),
         State("mv-stock", "value"),
@@ -482,6 +597,11 @@ def register_callbacks(app: Dash, service: Any) -> None:
         row = data["rows"][-1]
         return views.card(
             f"{symbol} · 未复权日线",
+            dcc.Link(
+                "查看该股最新舆情 →",
+                href="/news?" + urlencode({"symbol": symbol}),
+                className="mv-news-link",
+            ),
             views.metrics(
                 [
                     ("收盘", f"{row['close']:.2f} 元"),
@@ -491,10 +611,47 @@ def register_callbacks(app: Dash, service: Any) -> None:
                 ]
             ),
             views.graph(_chart(data["rows"], industry=False)),
+            html.Div(
+                [
+                    dcc.Checklist(
+                        id="mv-capital-toggle",
+                        options=[{"label": "显示同窗口市值曲线", "value": "capital"}],
+                        value=[],
+                        persistence=True,
+                        persistence_type="memory",
+                    ),
+                    dcc.Link(
+                        "在数据中心查看当日股本与市值 →",
+                        href="/data?" + urlencode({"date": day, "symbol": symbol}),
+                    ),
+                ],
+                className="mv-capital-controls",
+            ),
+            dcc.Loading(html.Div(id="mv-stock-capital"), delay_show=150),
             _notice(
                 f"窗口 {data['requested_sessions']} 个市场交易日，实际有行情 {len(data['rows'])} 日；涨跌按交易所当日前收计算。"
             ),
         )
+
+    @app.callback(
+        Output("mv-stock-capital", "children"),
+        Input("mv-capital-toggle", "value"),
+        Input("mv-stock", "value"),
+        Input("mv-stock-window", "value"),
+        State("mv-date", "date"),
+    )
+    def stock_capital(
+        enabled: list[str] | None,
+        symbol: str,
+        window: int,
+        day: str,
+    ) -> Any:
+        if "capital" not in (enabled or []) or not symbol:
+            return None
+        try:
+            return _capital_panel(MarketReader(service.directory).capital(symbol, day, window))
+        except (FileNotFoundError, ValueError) as error:
+            return _notice(str(error))
 
     @app.callback(
         Output("mv-industry-chart", "children"),

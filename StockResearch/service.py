@@ -20,6 +20,7 @@ import duckdb
 import pandas as pd
 
 from .workspace import planner as agent
+from .workspace.market_evidence import MarketEvidence
 from .research import engine
 from .research.examples import example_plan
 from .research.factor_inputs import bind_factors
@@ -609,6 +610,7 @@ class ResearchService:
     ) -> tuple[dict, Callable | None]:
         """Scope planner data and table queries to the selected market and prior experiment."""
         _window(start, end)
+        evidence = MarketEvidence(self.directory, end)
         context = {
             "start": start,
             "end": end,
@@ -617,6 +619,8 @@ class ResearchService:
             "factor_catalog": self.factor_catalog(),
             "inspect_local_market": self.inspect_local_market,
             "search_local_stocks": self.search_local_stocks,
+            "read_local_capital": evidence.read_local_capital,
+            "read_archived_news": evidence.read_archived_news,
         }
         if not parent_run_id:
             return context, None

@@ -34,6 +34,7 @@ def _layout() -> html.Div:
                             for key, name, path in [
                                 ("studio", "研究工作台", "/"),
                                 ("market", "市场行情", "/market"),
+                                ("news", "舆情中心", "/news"),
                                 ("data", "数据中心", "/data"),
                                 ("skills", "技能库", "/skills"),
                                 ("backtest", "因子回测", "/backtest"),
@@ -85,6 +86,8 @@ def create_app(service: ResearchService | None = None) -> Dash:
     from .backtesting import ui as backtesting
     from .factor_library import ui as factor_library
     from .interface import data as data_center
+    from .equity_data import ui as capital_ui
+    from .newsroom import api as news_api, ui as news_ui
     from .interface import data_api
     from .skills import ui as skill_views
 
@@ -95,12 +98,16 @@ def create_app(service: ResearchService | None = None) -> Dash:
     factor_library.register(app, service)
     backtesting.register(app, service)
     data_center.register(app, service)
+    capital_ui.register(app, service)
+    news_api.register_api(app.server, service)
+    news_ui.register_callbacks(app, service)
     app.layout = _layout
 
     @app.callback(
         Output("page", "children"),
         Output("nav-studio", "className"),
         Output("nav-market", "className"),
+        Output("nav-news", "className"),
         Output("nav-data", "className"),
         Output("nav-skills", "className"),
         Output("nav-backtest", "className"),
@@ -115,7 +122,7 @@ def create_app(service: ResearchService | None = None) -> Dash:
         q = {k: v[0] for k, v in parse_qs((search or "").lstrip("?")).items()}
         area = (
             path[1:]
-            if path in {"/market", "/data", "/skills", "/backtest", "/history"}
+            if path in {"/market", "/news", "/data", "/skills", "/backtest", "/history"}
             else "studio"
         )
         try:
@@ -141,6 +148,8 @@ def create_app(service: ResearchService | None = None) -> Dash:
                 page = data_center.layout(service, q)
             elif path == "/market":
                 page = market_view.layout(service, q)
+            elif path == "/news":
+                page = news_ui.layout(service, q)
             elif path == "/skills":
                 page = skill_views.layout(q.get("skill"))
             elif path == "/backtest" and not q.get("run"):
@@ -206,7 +215,7 @@ def create_app(service: ResearchService | None = None) -> Dash:
             page = views.empty(str(error))
         return page, *[
             "on" if key == area else ""
-            for key in ("studio", "market", "data", "skills", "backtest", "history")
+            for key in ("studio", "market", "news", "data", "skills", "backtest", "history")
         ]
 
     @app.callback(

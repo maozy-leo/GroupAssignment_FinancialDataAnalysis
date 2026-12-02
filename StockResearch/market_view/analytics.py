@@ -20,6 +20,7 @@ INDUSTRY_METHOD = (
     "缺少观测的交易日留空，重新有数据时以 100 为前一日基点。"
 )
 BREADTH_BINS = ("跌超5%", "跌2%至5%", "跌不足2%", "平盘", "涨不足2%", "涨2%至5%", "涨超5%")
+STOCK_MAP_LIMIT = 80
 AMOUNT_BINS = ("不足0.5亿", "0.5至1亿", "1至5亿", "5至10亿", "10亿及以上")
 
 
@@ -31,7 +32,13 @@ def _rows(frame: pd.DataFrame) -> list[dict]:
 def _prices(frame: pd.DataFrame) -> pd.DataFrame:
     """Calculate close-to-reference returns with valid observed prices and suspension handling."""
     data = frame.copy()
-    valid = data["preclose"].gt(0) & data["close"].gt(0)
+    valid = (
+        data["preclose"].gt(0)
+        & data["close"].gt(0)
+        & np.isfinite(data["preclose"])
+        & np.isfinite(data["close"])
+    )
+    data["amount"] = data.amount.where(data.amount.ge(0) & np.isfinite(data.amount))
     data["change"] = data["close"].div(data["preclose"]).sub(1).where(valid)
     data.loc[valid & ~data["tradable"], "change"] = 0.0
     return data
@@ -62,7 +69,7 @@ def _cross_section(quotes: pd.DataFrame, metadata: dict) -> dict[str, Any]:
     )
     bands = np.bincount(edges.astype(int), minlength=len(BREADTH_BINS))
     amount_band = pd.cut(
-        turnover,
+        quotes.amount,
         [0, 5e7, 1e8, 5e8, 1e9, np.inf],
         labels=AMOUNT_BINS,
         right=False,
@@ -79,6 +86,10 @@ def _cross_section(quotes: pd.DataFrame, metadata: dict) -> dict[str, Any]:
         .agg(change=("change", "mean"), amount=("amount", "sum"), observed=("symbol", "size"))
         .sort_values(["change", "industry"], ascending=[False, True])
     )
+    eligible_amounts = active["amount"].clip(lower=0).fillna(0)
+    priced_amount = float(eligible_amounts.sum())
+    classified = quotes.loc[quotes.industry.notna()]
+    labelled_prices = classified.loc[classified.change.notna()]
     expected = metadata.get("expected")
     return {
         "date": str(metadata["date"]),
@@ -86,7 +97,14 @@ def _cross_section(quotes: pd.DataFrame, metadata: dict) -> dict[str, Any]:
         "expected": int(expected) if expected is not None else None,
         "observed": len(quotes),
         "complete": bool(metadata.get("complete") and len(quotes) == expected),
-        "classified": int(quotes.industry.notna().sum()),
+        "classified": len(classified),
+        "industry_map_scope": {
+            "unclassified": len(quotes) - len(classified),
+            "no_change": len(classified) - len(labelled_prices),
+            "missing_amount": int(labelled_prices.amount.isna().sum()),
+            "no_area": int(industries.amount.le(0).sum()),
+        },
+        "missing_amount": int(quotes.amount.isna().sum()),
         "eligible": len(active),
         "suspended": int((~quotes["tradable"]).sum()),
         "no_reference": int((quotes["tradable"] & quotes["change"].isna()).sum()),
@@ -96,6 +114,12 @@ def _cross_section(quotes: pd.DataFrame, metadata: dict) -> dict[str, Any]:
         "advance_ratio": advancing / len(active) if len(active) else None,
         "median_return": float(direction.median()) if len(active) else None,
         "amount": total,
+        "eligible_amount": priced_amount,
+        "advancing_amount_share": (
+            float(eligible_amounts[direction.gt(0)].sum()) / priced_amount
+            if priced_amount and active.amount.notna().all()
+            else None
+        ),
         "volume": int(quotes["volume"].sum()),
         "top10_amount_share": float(turnover.nlargest(10).sum()) / total if total else None,
         "breadth_histogram": dict(zip(BREADTH_BINS, bands.tolist(), strict=True)),
@@ -192,6 +216,13 @@ class MarketReader:
         Returns:
             JSON-ready coverage, breadth, turnover and equity/industry rankings.
         """
+        quotes, info = self._panel(as_of)
+        report = _cross_section(quotes, info)
+        report["classification_date"] = info["classification_date"]
+        return report
+
+    def _panel(self, as_of: str | None) -> tuple[pd.DataFrame, dict]:
+        """Join observed bars to the dated security master and latest known classification."""
         info = self.hub.day(as_of)
         day = str(info.get("date") or "")[:10]
         if not day or (as_of and day != as_of):
@@ -217,11 +248,72 @@ class MarketReader:
             on="symbol",
             validate="one_to_one",
         )
-        report = _cross_section(quotes, info)
-        report["classification_date"] = (
-            str(sectors["date"].max())[:10] if not sectors.empty else None
-        )
-        return report
+        info = dict(info)
+        info["classification_date"] = str(sectors["date"].max())[:10] if not sectors.empty else None
+        return quotes, info
+
+    def stock_map(
+        self,
+        as_of: str,
+        industry: str | None = None,
+        order: str = "amount",
+        search: str = "",
+    ) -> dict:
+        """Select a bounded stock treemap from the full dated local cross section.
+
+        Args:
+            as_of: Exact session in YYYY-MM-DD format.
+            industry: Optional dated industry name, matched exactly.
+            order: Rank by turnover (amount), best return (gainers) or worst return (losers).
+            search: Optional literal substring of the stock name or symbol, applied before ranking.
+
+        Returns:
+            Coverage counts, pool and displayed turnover, and at most STOCK_MAP_LIMIT stocks.
+            Only observations with a valid change and positive turnover can occupy area.
+        """
+        if order not in {"amount", "gainers", "losers"}:
+            raise ValueError("order 必须是 amount、gainers 或 losers。")
+        quotes, info = self._panel(as_of)
+        stocks = _prices(quotes)
+        if industry:
+            stocks = stocks.loc[stocks.industry.eq(industry)]
+        if term := search.strip():
+            matches = stocks.symbol.str.contains(
+                term,
+                case=False,
+                regex=False,
+                na=False,
+            )
+            matches |= stocks.name.str.contains(
+                term,
+                case=False,
+                regex=False,
+                na=False,
+            )
+            stocks = stocks.loc[matches]
+
+        tradable = stocks.loc[stocks.change.notna() & stocks.amount.gt(0) & stocks.tradable]
+        key = "amount" if order == "amount" else "change"
+        ranked = tradable.sort_values([key, "symbol"], ascending=[order == "losers", True])
+        selected = ranked.head(STOCK_MAP_LIMIT)
+        return {
+            "date": str(info["date"])[:10],
+            "observed": len(stocks),
+            "eligible": len(tradable),
+            "excluded": {
+                "suspended": int((~stocks.tradable).sum()),
+                "no_change": int((stocks.tradable & stocks.change.isna()).sum()),
+                "missing_amount": int(
+                    (stocks.tradable & stocks.change.notna() & stocks.amount.isna()).sum()
+                ),
+                "zero_amount": int(
+                    (stocks.tradable & stocks.change.notna() & stocks.amount.eq(0)).sum()
+                ),
+            },
+            "amount": float(tradable.amount.sum()),
+            "displayed_amount": float(selected.amount.sum()),
+            "rows": _rows(selected[["symbol", "name", "industry", "amount", "change", "close"]]),
+        }
 
     def _window(self, end: str, count: int) -> list[str]:
         if not 1 <= count <= 250:
@@ -273,6 +365,43 @@ class MarketReader:
             "source": SOURCE,
             "requested_sessions": len(sessions),
             "rows": _rows(selected),
+        }
+
+    def capital(
+        self,
+        symbol: str,
+        end: str,
+        count: int,
+    ) -> dict:
+        """Align one stock's locally published market caps to the candlestick session window.
+
+        Args:
+            symbol: One canonical Shanghai or Shenzhen ordinary stock code.
+            end: Inclusive last exchange session in YYYY-MM-DD format.
+            count: Window length from 1 to 250 local exchange sessions.
+
+        Returns:
+            One row per session with total and circulating A-share market cap in yuan.
+            Missing archive rows and published rows with null values are counted separately.
+        """
+        from ..equity_data.store import EquityStore
+
+        sessions = self._window(end, count)
+        source = EquityStore(self.hub.directory).observations(sessions[0], sessions[-1], [symbol])
+        fields = ["total_market_cap", "circulating_a_market_cap"]
+        # Reindex against the exchange calendar so isolated observations and gaps remain visible.
+        observations = source.assign(date=source["date"].astype(str).str[:10]).set_index("date")
+        values = observations[fields].reindex(pd.Index(sessions, name="date"))
+        missing = [session for session in sessions if session not in observations.index]
+        return {
+            "symbol": symbol,
+            "start": sessions[0],
+            "end": sessions[-1],
+            "requested_sessions": len(sessions),
+            "observed_sessions": len(sessions) - len(missing),
+            "missing_dates": missing,
+            "valid_counts": {field: int(values[field].notna().sum()) for field in fields},
+            "rows": _rows(values.reset_index()),
         }
 
     def industry(

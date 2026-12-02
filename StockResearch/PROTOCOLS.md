@@ -20,14 +20,21 @@
 | 方法与路由 | 主要参数和结果 |
 | --- | --- |
 | `GET /datahub/status` | `latest.expected/observed/complete` 描述最近一日截面；`warehouse.complete/total/failed` 描述历史分区，`warehouse.state` 表示下载、等待或最终审计状态。 |
-| `POST /datahub/sync` | 检查上海收盘时间、供应商交易日历和数据发布时间，补齐缺少的收盘截面及行业。已发布相同截面可重复点击。 |
+| `POST /datahub/sync` | 检查上海收盘时间、供应商交易日历和数据发布时间，补齐缺少的收盘截面及行业。同步最新收盘时附带股本市值及校验来源状态。已发布相同截面可重复点击。 |
 | `GET /datahub/calendar` | `start,end`，返回交易日列表。 |
 | `GET /datahub/days/<date>/bars` | 可重复传 `symbol`，支持 `limit,offset`。返回指定日期的原始和前复权日线、字段、单位与覆盖。 |
 | `GET /datahub/stocks` | `date,q,industry,limit,offset`。按历史日的上市范围和已归档行业选择股票，返回匹配总数、下一页偏移以及每只股票的行情/历史就绪标志。可传 `historical_partitions_only=true`。 |
 | `GET /datahub/industries` | `date`、可选的多个 `symbol` 和分页，按历史查询日取当时可用的最近版本。返回的 `as_of` 是查询时点，`date` 是分类的来源有效日。 |
 | `POST /warehouse/snapshots` | `symbols,start,end`。验证上市区间内所需观测后，从本地发布固定的研究切片。 |
 | `GET /market/overview`、`/market/stocks/<symbol>`、`/market/industries/<name>` | 按 `date` 返回市场概览、个股日线或按当时成分计算的行业等权指数。后两项支持 `sessions`。行业序列逐日标注成分和观测覆盖。 |
-| `GET /market/brief`、`POST /market/brief` | 均传 `date`。GET 读缓存，POST 让独立 Agent 用指定日的结构化证据生成简报。 |
+| `GET /market/brief`、`POST /market/brief` | 均使用查询参数 `?date=YYYY-MM-DD`。GET 读缓存，POST 让独立 Agent 用指定日的结构化证据生成简报。 |
+| `GET /market/stock-map` | 参数 `date,industry,search,order`。返回指定范围中可绘图股票、排序范围与覆盖，点击股票进入日线。 |
+| `GET /equity-data/status`、`GET /equity-data/observations` | 股本日频归档进度。查询传 `date` 或 `start,end`，支持重复 `symbol`、分页。`basis` 可选 `published` 或 `with_disclosures`。返回值附带单位、来源和股本口径。 |
+| `GET /equity-data/export.csv` | 单股带来源的日序列 CSV。传 `symbol,start,end`，可选 `basis`。 |
+| `POST /equity-data/audits`、`GET /equity-data/audits`、`GET /equity-data/audits/<audit_id>` | 提交或读取指定交易日审计，明细保留每条规则的两方数值、容差与差异。 |
+| `POST /news/refresh`、`GET /news/reports`、`GET /news/reports/<id>` | 按 `symbol,days,sources` 提交一次真实检索并获取持久任务 ID。查询可回看市场或个股的不可变简报与引用。 |
+| `POST /news/reports/<id>/factors` | 传 `metric` 为 `balance` 或 `events`，从同口径的有效个股归档发布带说明和实际观测时间的因子版本。 |
+| 研究 Agent 的 `read_local_capital` 与 `read_archived_news` | 前者按股票、交易日和口径读取股本市值。后者仅返回指定带时区截止时点之前已生成的舆情与来源。查询受研究截止时间和行数约束。 |
 | `GET /skills`、`GET /skills/<name>`、`POST /skills/<name>/compose` | 发现和组合技能。向研究会话发消息时可传 `selected_skills`，空列表交由 Agent 选择。 |
 | `POST /backtests/factors` | 提交因子键、可选发布版本、区间、股票清单或已有行情切片，以及方向、频率、费用等选项。 |
 | `GET /jobs/<id>` | 当日行情同步、因子库同步和独立回测均先返回 HTTP 202 与任务 ID。轮询 `status`，完成时读 `result`，失败时读 `error`。 |

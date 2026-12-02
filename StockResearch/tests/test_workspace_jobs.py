@@ -119,6 +119,25 @@ class WorkspaceJobTests(unittest.TestCase):
             initial = self.jobs.submit("sync_market_day", payload)
         return self._wait_for_terminal_state(initial["id"])
 
+    def test_current_price_publication_survives_secondary_capital_failure(self) -> None:
+        owner = SimpleNamespace(pid=os.getpid())
+        published = {"date": "2026-12-02", "observed": 5224, "sync_state": "published"}
+        with (
+            patch("StockResearch.workspace.jobs.subprocess.Popen", return_value=owner),
+            patch.object(DataHub, "sync_latest", return_value=published),
+            patch(
+                "StockResearch.equity_data.sync_latest",
+                side_effect=ValueError("upstream unavailable"),
+            ) as capital,
+        ):
+            job = self.jobs.submit("sync_market_day", {})
+            self.jobs.execute(job["id"])
+        state = self.jobs.get(job["id"])
+        self.assertEqual(state["status"], "completed")
+        self.assertEqual(state["result"]["observed"], 5224)
+        self.assertEqual(state["result"]["equity_capital"]["state"], "failed")
+        capital.assert_called_once_with(self.directory.resolve(), "2026-12-02")
+
     def test_real_child_persists_provider_validation_failure_without_network(self) -> None:
         future = (date.today() + timedelta(days=5)).isoformat()
         failed = self._run_child({"as_of": future})
