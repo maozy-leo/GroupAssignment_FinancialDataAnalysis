@@ -10,7 +10,7 @@ from .coverage import coverage
 from .store import EquityStore
 
 
-def register_api(server: Flask, store: EquityStore, audits: AuditLog) -> None:
+def register_api(server: Flask, store: EquityStore, audits: AuditLog | None = None) -> None:
     """Bind the v1 equity-data endpoints to the active local workspace.
 
     Args:
@@ -75,6 +75,10 @@ def register_api(server: Flask, store: EquityStore, audits: AuditLog) -> None:
             mimetype="text/csv",
             headers={"Content-Disposition": f'attachment; filename="capital-{symbol}.csv"'},
         )
+
+    if audits is None:
+        server.register_blueprint(api)
+        return
 
     @api.post("/audits")
     def audit() -> Response:

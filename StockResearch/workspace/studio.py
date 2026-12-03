@@ -134,7 +134,7 @@ class ResearchStudio:
         run = self.service.get_run(run_id) if run_id else None
         if run and run["status"] != "completed":
             raise ValueError("只能继续已完成的实验。")
-        snapshots = self.service.snapshots()
+        snapshots = [] if self.service.hub.history else self.service.snapshots()
         snap = (
             self.service.snapshot(run["snapshot_id"])
             if run

@@ -298,6 +298,7 @@ class StockMarket:
         snapshot_id = f"bs_{signature[:24]}"
         fetched = datetime.now(timezone.utc).isoformat(timespec="microseconds")
         metadata = {
+            **({"warehouse_reference": True} if batch.get("warehouse_reference") else {}),
             "snapshot_id": snapshot_id,
             "source": "BaoStock",
             "sdk_version": batch["sdk_version"],
@@ -339,6 +340,8 @@ class StockMarket:
                         ("listing_batch", listing_data, "listings"),
                         ("session_batch", session_data, "sessions"),
                     ):
+                        if table == "bars" and batch.get("warehouse_reference"):
+                            continue
                         connection.register(view, frame)
                         connection.execute(
                             f"INSERT INTO {table} BY NAME SELECT ? AS snapshot_id, * FROM {view}",
@@ -388,6 +391,15 @@ class StockMarket:
             Long table [stock-date observations, fields]. Raw OHLC/preclose use
             CNY/share, adj_OHLC are qfq prices. Volume is measured in shares.
         """
+        manifest = self.describe(snapshot_id)
+        if manifest.get("warehouse_reference"):
+            from ..datahub import DataHub
+
+            hub = DataHub(self.database.parent)
+            frame = hub.bars(manifest["symbols"], manifest["requested_start"], manifest["requested_end"])
+            if len(frame) != manifest["row_count"]:
+                raise MarketError("全量仓库的研究区间覆盖发生变化。")
+            return frame.sort_values(["date", "symbol"]).reset_index(drop=True)
         with self._connection() as connection:
             frame = connection.execute(
                 "SELECT * EXCLUDE(snapshot_id) FROM bars WHERE snapshot_id=? ORDER BY date, symbol",
@@ -411,6 +423,20 @@ class StockMarket:
             the provider's reference close; execution should consult tradable.
         """
         codes = _normalized_symbols(symbols) if symbols is not None else None
+        if self.describe(snapshot_id).get("warehouse_reference"):
+            frame = self.bars(snapshot_id)
+            if codes:
+                if not set(codes).issubset(frame.symbol):
+                    raise MarketError("所选股票超出研究范围。")
+                frame = frame.loc[frame.symbol.isin(codes)]
+            with self._connection() as connection:
+                calendar = connection.execute(
+                    "SELECT date FROM sessions WHERE snapshot_id=? ORDER BY date", [snapshot_id]
+                ).df()
+            panel = frame.pivot(index="date", columns="symbol", values="adj_close")
+            panel = panel.reindex(pd.DatetimeIndex(calendar.date, name="date"))
+            panel.columns.name = None
+            return panel
         with self._connection() as connection:
             frame = connection.execute(
                 """SELECT date,symbol,adj_close FROM bars WHERE snapshot_id=?

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import shutil
+from StockResearch.tests.market_fixture import copy_archive
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -149,7 +149,7 @@ class ObservedWorkflowTests(unittest.TestCase):
         if not eligible:
             self.skipTest("需要含 2021–2024 年行情的三股以上股票池。")
         with TemporaryDirectory() as root:
-            shutil.copyfile(DEFAULT_DB, Path(root) / "market.duckdb")
+            copy_archive(DEFAULT_DB, Path(root))
             service = ResearchService(root)
             snap = eligible[0]["snapshot_id"]
             session = service.new_session()

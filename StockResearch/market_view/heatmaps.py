@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from html import escape
 import re
+import textwrap
 
 from dash import dcc, html
 import plotly.graph_objects as go
@@ -45,27 +47,29 @@ def heatmap(
         else row.get("name") or row["symbol"]
         for row in cells
     ]
-    details = [
-        [
-            row["industry"] or "行业未分类",
-            row["change"],
-            f"{row['observed']:,} 只已计入" if is_industry else row["symbol"],
-        ]
-        for row in cells
-    ]
+    cell_text = []
+    hover_text = []
+    for label, row in zip(labels, cells, strict=True):
+        lines = textwrap.wrap(label, width=8) if len(label) > 10 else [label]
+        cell_text.append("<br>".join(map(escape, lines)) + f"<br>{row['change']:+.1%}")
+        scope = (
+            f"{row['observed']:,} 只 · 等权涨跌"
+            if is_industry
+            else (f"{row['symbol']} · {row['industry'] or '未分类'} · 日涨跌")
+        )
+        hover_text.append(f"{escape(scope)} {row['change']:+.2%}")
     figure = go.Figure(
         go.Treemap(
             ids=keys,
             labels=labels,
             parents=[""] * len(cells),
             values=[row["amount"] / 1e8 for row in cells],
-            customdata=details,
-            texttemplate="%{label}<br>%{customdata[1]:+.1%}",
-            hovertemplate=(
-                "<b>%{label}</b> · %{customdata[2]}<br>"
-                + ("等权涨跌" if is_industry else "%{customdata[0]}<br>日涨跌")
-                + " %{customdata[1]:+.2%}<br>成交额 %{value:,.2f} 亿元<extra></extra>"
-            ),
+            text=cell_text,
+            texttemplate="%{text}",
+            textposition="middle center",
+            textfont={"size": 16},
+            hovertext=hover_text,
+            hovertemplate="<b>%{label}</b><br>%{hovertext}<br>成交额 %{value:,.2f} 亿元<extra></extra>",
             marker={
                 "colors": [row["change"] for row in cells],
                 "colorscale": RETURN_SCALE,
@@ -82,7 +86,6 @@ def heatmap(
     figure.update_layout(
         height=365 if is_industry else 400,
         margin={"t": 1, "l": 1, "r": 1, "b": 1},
-        uniformtext={"minsize": 11, "mode": "hide"},
         paper_bgcolor="rgba(0,0,0,0)",
         hoverlabel={"namelength": -1},
     )
@@ -134,7 +137,7 @@ def sector_card(report: dict) -> html.Div:
         "行业涨跌热力图",
         html.Div(
             [
-                html.P("面积为成分成交额之和，颜色为行业等权涨跌幅。点击行业查看成分股。"),
+                html.P("面积为成交额，颜色为等权涨跌幅。"),
                 legend(),
             ],
             className="mv-map-key",
@@ -161,7 +164,7 @@ def stock_card(report: dict) -> html.Div:
         html.Div(
             [
                 html.P(
-                    f"面积为个股成交额，颜色为当日涨跌幅。按所选排序展示前 {STOCK_MAP_LIMIT} 只。"
+                    f"面积为成交额，颜色为涨跌幅。最多 {STOCK_MAP_LIMIT} 只。"
                 ),
                 legend(),
             ],

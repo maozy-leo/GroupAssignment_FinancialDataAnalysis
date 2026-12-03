@@ -17,11 +17,13 @@ TOOL_LABELS = {
     "optimize_factors": "因子组合优化",
     "learn": "滚动学习",
     "expression": "因子表达式",
+    "factor_code": "因子计算代码",
     "evaluate": "信号评估",
     "transform": "信号变换",
     "combine": "信号合成",
     "allocate": "配置权重",
     "strategy": "规则策略",
+    "timing_overlay": "择时后权重",
     "backtest": "交易回测",
     "compare": "策略比较",
 }

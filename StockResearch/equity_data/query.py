@@ -97,6 +97,26 @@ class CapitalResearch:
             "rows": json.loads(frame.to_json(orient="records", double_precision=15)),
         }
 
+    def observations(self, start: str, end: str, symbols: list[str] | None) -> pd.DataFrame:
+        """Read capital indicators including dated disclosures for selected stocks.
+
+        Args:
+            start: Inclusive first trading date in ISO format.
+            end: Inclusive last trading date in ISO format.
+            symbols: Canonical codes, or None for the full cross section.
+
+        Returns:
+            Chronological stock-day rows with original units and price provenance.
+        """
+        frame, _ = self._read(
+            start,
+            end,
+            symbols,
+            "with_disclosures",
+            None,
+        )
+        return frame
+
     def history(
         self,
         start: str,

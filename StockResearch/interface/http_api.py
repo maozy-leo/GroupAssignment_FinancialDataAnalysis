@@ -159,6 +159,13 @@ def register_api(server: Flask, service: ResearchService) -> None:
         body = request.get_json(silent=True)
         return jsonify(service.jobs.submit("factor_backtest", validate_request(service, body))), 202
 
+    @api.post("/backtests/portfolios")
+    def portfolio_backtest() -> tuple[Response, int]:
+        from StockResearch.backtesting.portfolio import validate_portfolio
+
+        body = validate_portfolio(service, request.get_json(silent=True))
+        return jsonify(service.jobs.submit("portfolio_backtest", body)), 202
+
     @api.get("/warehouse/status")
     def warehouse_status() -> Response:
         return jsonify(service.warehouse_status())

@@ -942,6 +942,7 @@ class MarketWarehouse:
             ]
         version = ", ".join(sorted({row[2] for row in rows}))
         batch = {
+            "warehouse_reference": self.directory.resolve() == market.database.parent / "warehouse",
             "bars": bars.to_dict("records"),
             "sessions": calendar,
             "listings": [

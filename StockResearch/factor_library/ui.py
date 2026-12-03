@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from ..interface.stock_selection import stock_option
+
 from typing import Any
 from urllib.parse import urlencode
 
@@ -10,6 +12,7 @@ from dash.exceptions import PreventUpdate
 import pandas as pd
 
 from ..views import card, field, table
+from ..interface.observation_charts import observation_chart
 from .api import register_api
 from .definitions import BUILTINS, CLOSE_POLICY, Definition
 from .warehouse_sync import sync_parameters
@@ -32,6 +35,7 @@ def layout(service: Any) -> html.Div:
         and any("signals" in outputs for outputs in r.get("artifacts", {}).values())
     ]
     latest_job = service.jobs.latest("sync_library_factors")
+    options = [stock_option(row["symbol"], row["name"]) for row in service.universe()]
     return html.Div(
         [
             dcc.Store(id="fl-refresh", data=0),
@@ -42,32 +46,7 @@ def layout(service: Any) -> html.Div:
                 disabled=not latest_job or latest_job["status"] != "running",
             ),
             card(
-                "本地因子库",
-                field(
-                    "登记或计算的因子",
-                    dcc.Dropdown(
-                        id="fl-sync-keys",
-                        options=[c for c in choices if c["value"] in BUILTINS],
-                        value=["qlib.ma20", "ta.rsi14"],
-                        multi=True,
-                    ),
-                ),
-                field(
-                    "股票代码（留空使用已完整入库的股票）",
-                    dcc.Input(
-                        id="fl-sync-symbols", placeholder="600036.SH, 000333.SZ", type="text"
-                    ),
-                ),
-                html.Button(
-                    "登记并同步",
-                    id="fl-sync",
-                    n_clicks=0,
-                    className="btn",
-                ),
-                html.Div(id="fl-sync-status", role="status"),
-            ),
-            card(
-                "观测与可用时间",
+                "因子观测",
                 field(
                     "因子",
                     dcc.Dropdown(
@@ -81,20 +60,26 @@ def layout(service: Any) -> html.Div:
                 html.Div(id="fl-day-coverage"),
                 dcc.RadioItems(
                     id="fl-mode",
-                    options={"published": "已发布版本", "latest": "行情最新日"},
+                    options={"published": "已发布版本", "latest": "按交易日读取"},
                     value="published",
                     inline=True,
                 ),
                 field("数据版本", dcc.Dropdown(id="fl-version")),
+                dcc.RadioItems(
+                    id="fl-view",
+                    options={"cross": "单日截面", "series": "个股时序"},
+                    value="cross",
+                    inline=True,
+                ),
                 html.Div(
                     [
                         field(
-                            "观测区间",
+                            "观测区间（截面取终点）",
                             dcc.DatePickerRange(id="fl-dates", display_format="YYYY-MM-DD"),
                         ),
                         field(
                             "股票代码（可选）",
-                            dcc.Input(id="fl-symbols", type="text", placeholder="600036.SH"),
+                            dcc.Dropdown(id="fl-symbols", multi=True, options=options),
                         ),
                         field(
                             "截至何时可用（含时区，可选）",
@@ -113,6 +98,34 @@ def layout(service: Any) -> html.Div:
                 ),
                 html.Div(id="fl-values", role="status"),
                 html.Div(id="fl-test-link"),
+            ),
+            html.Details(
+                [
+                    html.Summary("同步因子"),
+                    field(
+                        "登记或计算的因子",
+                        dcc.Dropdown(
+                            id="fl-sync-keys",
+                            options=[c for c in choices if c["value"] in BUILTINS],
+                            value=["qlib.ma20", "ta.rsi14"],
+                            multi=True,
+                        ),
+                    ),
+                    field(
+                        "股票代码（留空使用已完整入库的股票）",
+                        dcc.Dropdown(
+                            id="fl-sync-symbols", multi=True, options=options
+                        ),
+                    ),
+                    html.Button(
+                        "登记并同步",
+                        id="fl-sync",
+                        n_clicks=0,
+                        className="btn",
+                    ),
+                    html.Div(id="fl-sync-status", role="status"),
+                ],
+                className="catalog",
             ),
             html.Details(
                 [
@@ -157,7 +170,9 @@ def layout(service: Any) -> html.Div:
     )
 
 
-def _codes(text: str | None) -> list[str] | None:
+def _codes(text: list[str] | str | None) -> list[str] | None:
+    if isinstance(text, list):
+        return text or None
     return [
         code.strip() for code in (text or "").replace("，", ",").split(",") if code.strip()
     ] or None
@@ -309,6 +324,19 @@ def register(app: Dash, service: Any) -> None:
         return opts, opts[0]["value"] if opts else None, description, coverage
 
     @app.callback(
+        Output("fl-view", "options"),
+        Output("fl-view", "value"),
+        Input("fl-mode", "value"),
+        State("fl-view", "value"),
+    )
+    def view_options(mode: str, selected: str) -> tuple:
+        options = [
+            {"label": "单日截面", "value": "cross"},
+            {"label": "个股时序", "value": "series", "disabled": mode == "latest"},
+        ]
+        return options, "cross" if mode == "latest" else selected or "cross"
+
+    @app.callback(
         Output("fl-test-link", "children"),
         Input("fl-version", "value"),
         Input("fl-mode", "value"),
@@ -325,6 +353,7 @@ def register(app: Dash, service: Any) -> None:
         Input("fl-preview", "n_clicks"),
         Input("fl-version", "value"),
         Input("fl-mode", "value"),
+        Input("fl-view", "value"),
         Input("fl-key", "value"),
         State("fl-dates", "start_date"),
         State("fl-dates", "end_date"),
@@ -335,6 +364,7 @@ def register(app: Dash, service: Any) -> None:
         clicks: int,
         revision: str | None,
         mode: str,
+        view: str,
         key: str,
         start: str | None,
         end: str | None,
@@ -344,33 +374,45 @@ def register(app: Dash, service: Any) -> None:
         if not revision and mode == "published":
             return "尚未发布观测，可先同步因子或登记研究信号。"
         try:
+            symbols = _codes(codes)
+            cross = view == "cross"
+            if not cross and mode == "latest":
+                return "时序查询请选择已发布版本。"
+            if not cross and (not symbols or len(symbols) > 8):
+                return "请输入 1 至 8 个股票代码，使用逗号分隔。"
             if mode == "latest":
                 frame = service.factors.library.latest_observations(
                     key,
-                    symbols=_codes(codes),
+                    end,
+                    symbols=symbols,
                     as_of=asof or None,
-                    limit=100,
+                    limit=100_000,
                 )
-                notice = "按股票代码显示行情最新日的前 100 条观测。"
             else:
                 meta = service.factors.library.describe(key, revision)
-                start = start or (meta["start"] if codes else meta["end"])
+                end = end or meta["end"]
                 frame = service.factors.library.query(
                     key,
-                    start,
-                    end or meta["end"],
-                    symbols=_codes(codes),
+                    end if cross else start or meta["start"],
+                    end,
+                    symbols=symbols,
                     revision=revision,
                     as_of=asof or None,
-                    limit=100,
+                    limit=100_000,
                 )
-                notice = f"版本有效 {meta['valid']:,}，缺失 {meta['missing']:,}。最多展示 100 条。"
+            if frame.empty:
+                return "所选范围没有因子观测。"
             shown = frame[["date", "symbol", "value", "available_at"]].copy()
             shown["available_at"] = pd.to_datetime(shown.available_at, utc=True).dt.tz_convert(
                 "Asia/Shanghai"
             )
             return [
-                html.P(notice),
+                observation_chart(
+                    shown,
+                    "value",
+                    "因子值",
+                    cross_section=cross,
+                ),
                 table(
                     shown.rename(columns={"value": "因子值", "available_at": "可用时间（上海）"}),
                     100,

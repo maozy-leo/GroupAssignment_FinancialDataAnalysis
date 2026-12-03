@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from ..interface.stock_selection import stock_option
+
 from typing import Any
 from urllib.parse import urlencode
 
@@ -91,7 +93,7 @@ def _overview(report: dict) -> html.Div:
                 ]
             ),
             sector_card(report),
-            stock_card(report),
+            html.Div(stock_card(report), id="mv-stock-section"),
             html.Div(
                 [
                     views.card(
@@ -114,13 +116,16 @@ def _overview(report: dict) -> html.Div:
                 ],
                 className="grid-even",
             ),
-            _notice("涨跌幅按当日收盘相对交易所前收计算；热力图仅为选定交易日的已覆盖行情。"),
+            _notice("涨跌幅以交易所当日前收为基准。"),
         ]
     )
 
 
-def _chart(rows: list[dict], *, industry: bool) -> go.Figure:
+def _chart(rows: list[dict], *, industry: bool, adjusted: bool = False) -> go.Figure:
     frame = pd.DataFrame(rows)
+    if adjusted:
+        for field in ("open", "high", "low", "close"):
+            frame[field] = frame["adj_" + field]
     figure = make_subplots(
         rows=2,
         cols=1,
@@ -153,13 +158,16 @@ def _chart(rows: list[dict], *, industry: bool) -> go.Figure:
                 high=frame.high.tolist(),
                 low=frame.low.tolist(),
                 close=frame.close.tolist(),
-                name="未复权 OHLC",
+                name="前复权 OHLC" if adjusted else "未复权 OHLC",
                 increasing_line_color=UP,
                 decreasing_line_color=DOWN,
             ),
             row=1,
             col=1,
         )
+        for window in (5, 10, 20):
+            figure.add_trace(go.Scatter(x=frame.date.tolist(), y=frame[f"{'adj_close' if adjusted else 'close'}_ma{window}"].tolist(),
+                                        name=f"MA{window}", mode="lines"), row=1, col=1)
         colors = [
             UP if c > o else DOWN if c < o else FLAT
             for c, o in zip(frame.close, frame.open, strict=True)
@@ -331,8 +339,8 @@ def _series_controls(report: dict, links: dict, key: str) -> html.Div:
                         dcc.Dropdown(
                             id=f"mv-{key}",
                             options=choices,
-                            value=selected,
-                            clearable=False,
+                            value=selected if sector else [selected] if selected else [],
+                            multi=not sector, clearable=not sector,
                         ),
                     ),
                     views.field(
@@ -347,6 +355,7 @@ def _series_controls(report: dict, links: dict, key: str) -> html.Div:
                 ],
                 className="grid-even",
             ),
+            dcc.RadioItems(id="mv-adjust", options={"raw":"不复权","adjusted":"前复权"}, value="raw", inline=True) if not sector else None,
             dcc.Loading(html.Div(id=f"mv-{key}-chart"), delay_show=160),
         ]
     )
@@ -428,7 +437,6 @@ def register_callbacks(app: Dash, service: Any) -> None:
             saved = MarketBriefAgent(service.directory).cached(report)
             body = views.card(
                 "收盘简报",
-                _notice("DeepSeek 根据当天实测行情撰写市场观察。点击句末引用可查看对应数据。"),
                 html.Button("生成当日简报", id="mv-generate", className="btn"),
                 dcc.Loading(html.Div(_brief_article(saved) if saved else None, id="mv-brief-text")),
             )
@@ -436,18 +444,18 @@ def register_callbacks(app: Dash, service: Any) -> None:
             body = _overview(report)
         return html.Div([note, body])
 
-    @app.callback(
+    app.clientside_callback(
+        """function(click) {
+            const industry = click?.points?.[0]?.id;
+            if (!industry) return [dash_clientside.no_update, dash_clientside.no_update];
+            document.getElementById("mv-stock-section")?.scrollIntoView({block: "start"});
+            return [industry, ""];
+        }""",
         Output("mv-map-sector", "value"),
+        Output("mv-map-search", "value"),
         Input("mv-sector-map", "clickData"),
         prevent_initial_call=True,
     )
-    def sector_selection(click: dict | None) -> str:
-        if not click or not click.get("points"):
-            raise PreventUpdate
-        key = click["points"][0].get("id")
-        if not key:
-            raise PreventUpdate
-        return key
 
     @app.callback(
         Output("mv-stock-map-area", "children"),
@@ -500,65 +508,23 @@ def register_callbacks(app: Dash, service: Any) -> None:
             ), link
         share = sample["displayed_amount"] / sample["amount"]
         coverage = (
-            f"匹配 {sample['observed']:,} 只，有有效涨跌和正成交额 {sample['eligible']:,} 只。"
-            f"显示 {len(rows)} 只，占可绘制股票成交额的 {share:.1%}。点选色块可打开个股日线。"
+            f"可绘制 {sample['eligible']:,} 只 · 显示 {len(rows)} 只 · 成交额占比 {share:.1%}。"
         )
         if reasons:
             coverage += f"未绘制原因：{reasons}。"
-        options = [
-            {"label": f"{row['name'] or row['symbol']}　{row['symbol']}", "value": row["symbol"]}
-            for row in rows
-        ]
-        return html.Div(
-            [
-                map_graph(rows, False),
-                html.Small(coverage),
-                html.Div(
-                    [
-                        dcc.Dropdown(
-                            id="mv-map-stock",
-                            options=options,
-                            placeholder="选择图中股票",
-                            clearable=True,
-                        ),
-                        html.Div(id="mv-stock-entry", **{"aria-live": "polite"}),
-                    ],
-                    className="mv-map-selection",
-                ),
-            ]
-        ), link
+        return html.Div([map_graph(rows, False), html.Small(coverage)]), link
 
     @app.callback(
-        Output("mv-map-stock", "value"),
+        Output("url", "href", allow_duplicate=True),
         Input("mv-stock-map", "clickData"),
+        State("mv-date", "date"),
         prevent_initial_call=True,
     )
-    def select_stock(click: dict | None) -> str:
-        if not click or not click.get("points"):
+    def open_quote(click: dict | None, day: str) -> str:
+        points = (click or {}).get("points")
+        if not points or not points[0].get("id"):
             raise PreventUpdate
-        key = click["points"][0].get("id")
-        if not key:
-            raise PreventUpdate
-        return key
-
-    @app.callback(
-        Output("mv-stock-entry", "children"),
-        Input("mv-map-stock", "value"),
-        State("mv-map-stock", "options"),
-        State("mv-date", "date"),
-    )
-    def stock_entry(symbol: str | None, options: list[dict], day: str) -> Any:
-        if not symbol:
-            return None
-        selected = next((option["label"] for option in options if option["value"] == symbol), None)
-        if not selected:
-            return None
-        return _detail_link(
-            f"查看 {selected} 日线 →",
-            day,
-            "stock",
-            symbol,
-        )
+        return "/market?" + urlencode({"tab": "stock", "stock": points[0]["id"], "date": day})
 
     @app.callback(
         Output("mv-stock", "options"),
@@ -570,33 +536,32 @@ def register_callbacks(app: Dash, service: Any) -> None:
     def stock_options(needle: str | None, selected: str, day: str) -> list:
         if not needle or not day:
             raise PreventUpdate
-        names = MarketReader(service.directory).hub.symbols(day).fillna("")
-        match = names.symbol.str.contains(
-            needle, case=False, regex=False
-        ) | names.name.str.contains(needle, case=False, regex=False)
-        candidates = pd.concat(
-            [names.loc[names.symbol.eq(selected)], names.loc[match].head(60)]
-        ).drop_duplicates("symbol")
-        return [
-            {"label": f"{r.name}  {r.symbol}", "value": r.symbol} for r in candidates.itertuples()
-        ]
+        options = [stock_option(row["symbol"], row["name"]) for row in service.universe()]
+        chosen = set(selected or [])
+        matches = [option for option in options if option["value"] not in chosen
+                   and needle.casefold() in option["search"].casefold()]
+        return [option for option in options if option["value"] in chosen] + matches[:60]
 
     @app.callback(
         Output("mv-stock-chart", "children"),
         Input("mv-stock", "value"),
         Input("mv-stock-window", "value"),
+        Input("mv-adjust", "value"),
         State("mv-date", "date"),
     )
-    def stock_chart(symbol: str, window: int, day: str) -> Any:
-        if not symbol:
+    def stock_chart(symbols: list[str], window: int, adjustment: str, day: str) -> Any:
+        if not symbols:
             return _notice("输入股票代码或名称查看行情。")
+        return [stock_card(symbol, window, adjustment, day) for symbol in symbols]
+
+    def stock_card(symbol: str, window: int, adjustment: str, day: str) -> Any:
         try:
             data = MarketReader(service.directory).stock(symbol, day, window)
         except ValueError as error:
             return _notice(str(error))
         row = data["rows"][-1]
         return views.card(
-            f"{symbol} · 未复权日线",
+            f"{symbol} · {'前复权' if adjustment == 'adjusted' else '不复权'}日线",
             dcc.Link(
                 "查看该股最新舆情 →",
                 href="/news?" + urlencode({"symbol": symbol}),
@@ -604,54 +569,18 @@ def register_callbacks(app: Dash, service: Any) -> None:
             ),
             views.metrics(
                 [
-                    ("收盘", f"{row['close']:.2f} 元"),
+                    ("实际收盘", f"{row['close']:.2f} 元"),
                     ("日涨跌幅", _percent(row["change"])),
                     ("成交额", _money(row["amount"])),
                     ("交易状态", "交易" if row["tradable"] else "停牌"),
                 ]
             ),
-            views.graph(_chart(data["rows"], industry=False)),
-            html.Div(
-                [
-                    dcc.Checklist(
-                        id="mv-capital-toggle",
-                        options=[{"label": "显示同窗口市值曲线", "value": "capital"}],
-                        value=[],
-                        persistence=True,
-                        persistence_type="memory",
-                    ),
-                    dcc.Link(
-                        "在数据中心查看当日股本与市值 →",
-                        href="/data?" + urlencode({"date": day, "symbol": symbol}),
-                    ),
-                ],
-                className="mv-capital-controls",
-            ),
-            dcc.Loading(html.Div(id="mv-stock-capital"), delay_show=150),
+            views.graph(_chart(data["rows"], industry=False, adjusted=adjustment == "adjusted")),
+            dcc.Link("股本与市值 →", href="/data?" + urlencode({"date": day, "symbol": symbol})),
             _notice(
                 f"窗口 {data['requested_sessions']} 个市场交易日，实际有行情 {len(data['rows'])} 日；涨跌按交易所当日前收计算。"
             ),
         )
-
-    @app.callback(
-        Output("mv-stock-capital", "children"),
-        Input("mv-capital-toggle", "value"),
-        Input("mv-stock", "value"),
-        Input("mv-stock-window", "value"),
-        State("mv-date", "date"),
-    )
-    def stock_capital(
-        enabled: list[str] | None,
-        symbol: str,
-        window: int,
-        day: str,
-    ) -> Any:
-        if "capital" not in (enabled or []) or not symbol:
-            return None
-        try:
-            return _capital_panel(MarketReader(service.directory).capital(symbol, day, window))
-        except (FileNotFoundError, ValueError) as error:
-            return _notice(str(error))
 
     @app.callback(
         Output("mv-industry-chart", "children"),

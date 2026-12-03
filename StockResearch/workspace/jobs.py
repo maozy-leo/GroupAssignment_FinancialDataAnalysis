@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 
-OPERATIONS = {"sync_market_day", "factor_backtest", "sync_library_factors", "newsroom_refresh"}
+OPERATIONS = {"sync_market_day", "backfill_history", "factor_backtest", "portfolio_backtest", "sync_library_factors", "newsroom_refresh"}
 
 
 def _now() -> str:
@@ -168,6 +168,13 @@ class WorkspaceJobs:
                         except Exception as error:
                             # Prices already have an atomic publication independent of this provider.
                             result["equity_capital"] = {"state": "failed", "error": str(error)}
+                elif row["operation"] == "backfill_history":
+                    from ..storage.warehouse_backfill import run_backfill
+
+                    report = run_backfill(self.directory / "warehouse", max_retries=16)
+                    if not report["verified"]:
+                        raise ValueError(report["backfill"]["reason"])
+                    result = {"verified": True, "symbols": report["verified_symbols"]}
                 elif row["operation"] == "newsroom_refresh":
                     from ..newsroom.desk import NewsDesk
                     from ..service import ResearchService
@@ -178,6 +185,11 @@ class WorkspaceJobs:
 
                     library = ResearchService(self.directory).factors.library
                     result = {"revisions": library.sync(**payload)}
+                elif row["operation"] == "portfolio_backtest":
+                    from ..backtesting.portfolio import run_portfolio_backtest
+                    from ..service import ResearchService
+
+                    result = run_portfolio_backtest(ResearchService(self.directory), payload)
                 else:
                     from ..backtesting.lab import run_factor_backtest
                     from ..service import ResearchService

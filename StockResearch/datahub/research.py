@@ -129,6 +129,7 @@ def publish(
         raise ValueError("研究因子与行情股票日未完全匹配。")
     snapshot = market._publish(
         {
+            "warehouse_reference": hub.directory.resolve() == market.database.parent,
             "bars": bars.to_dict("records"),
             "sessions": sessions,
             "listings": listings,

@@ -944,3 +944,8 @@ small,.muted {
   .page-toolbar { flex-wrap:wrap; }
 }
 .pager-controls { display:flex; gap:8px; align-items:center; }
+
+.data-tabs { display: flex; flex-wrap: wrap; gap: 1.5rem; margin: 1.4rem 0; border-bottom: 1px solid #d5e2df; }
+.data-tabs a { padding: .65rem .15rem; color: #485856; text-decoration: none; }
+.data-tabs a.active { color: #006e63; font-weight: 650; box-shadow: inset 0 -3px #00796f; }
+#mv-stock-section { scroll-margin-top: 5rem; }

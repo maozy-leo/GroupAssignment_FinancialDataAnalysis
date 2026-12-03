@@ -311,157 +311,6 @@ def holdout_panel(run: dict, snapshot: dict) -> html.Details:
     return html.Details(contents, className="catalog")
 
 
-def data_page(service: ResearchService, snaps: list[dict], selected: str | None) -> list:
-    """Offer independent market ingestion and a view of the selected frozen dataset."""
-    universe = service.universe()
-    options = [
-        {"label": f"{item['symbol']}  {item.get('name', '')}", "value": item["symbol"]}
-        for item in universe
-    ]
-    snap_ids = [s["snapshot_id"] for s in snaps]
-    selected = selected if selected in snap_ids else None
-    return [
-        card(
-            "从本地数据库创建研究快照",
-            html.Div(
-                [
-                    field(
-                        "股票池",
-                        dcc.Dropdown(
-                            id=fid("symbols"),
-                            options=options,
-                            value=list(DEFAULT_SYMBOLS),
-                            multi=True,
-                        ),
-                    ),
-                    field(
-                        "追加股票代码",
-                        dcc.Input(
-                            id=fid("custom"), placeholder="600900.SH, 000001.SZ", type="text"
-                        ),
-                    ),
-                ],
-                className="grid-main",
-            ),
-            html.Div(
-                [
-                    field(
-                        "起始日期",
-                        dcc.Input(type="date", id=fid("fetch-start"), value="2020-01-01"),
-                    ),
-                    field(
-                        "截止日期",
-                        dcc.Input(
-                            type="date",
-                            id=fid("fetch-end"),
-                            value=pd.Timestamp.now(tz="Asia/Shanghai").date().isoformat(),
-                        ),
-                    ),
-                    button("从本地仓库创建快照", "warehouse-snapshot"),
-                ],
-                className="refresh-row",
-            ),
-        ),
-        card(
-            "已保存快照",
-            field(
-                "选择数据版本",
-                dcc.Dropdown(
-                    id="data-snap",
-                    options=[
-                        {
-                            "label": f"{s['snapshot_id']} · {s['start']} — {s['end']}",
-                            "value": s["snapshot_id"],
-                        }
-                        for s in snaps
-                    ],
-                    value=selected,
-                    placeholder="选择要检查的行情快照",
-                    clearable=True,
-                ),
-            ),
-            field(
-                "图表展示的股票（最多 20 只）",
-                dcc.Dropdown(
-                    id="snap-chart-symbols",
-                    options=[],
-                    value=[],
-                    multi=True,
-                ),
-            ),
-        ),
-        button("使用所选快照创建研究", "use-snapshot", True),
-        dcc.Loading(html.Div(id="data-body"), delay_show=200),
-    ]
-
-
-def data_body(service: ResearchService, snap: str, symbols: list[str]) -> list:
-    """Describe observed stock coverage and show rebased prices and return correlations.
-
-    Args:
-        service: Workspace holding the immutable source observations.
-        snap: Identifier of the selected real-market vintage.
-        symbols: Explicit subset of up to twenty stocks to visualize.
-
-    Returns:
-        Snapshot coverage, selected rebased price history and daily-return correlations.
-    """
-    if not 1 <= len(symbols) <= 20:
-        return [html.P("请选择 1 至 20 只股票以显示价格与相关性。")]
-    info = service.snapshot(snap)
-    prices = service.prices(snap, symbols)
-    close = prices.divide(
-        prices.apply(
-            lambda series: series.dropna().iloc[0] if series.notna().any() else float("nan")
-        )
-    )
-    normalized = (
-        close.rename_axis("date")
-        .reset_index()
-        .melt(id_vars="date", var_name="symbol", value_name="nav")
-    )
-    return [
-        metrics(
-            [
-                ("股票", str(len(info["symbols"]))),
-                ("交易日", f"{info['session_count']:,}"),
-                ("行情记录", f"{info['row_count']:,}"),
-                ("行情来源", str(info["source"])),
-            ]
-        ),
-        html.Div(
-            [
-                card(
-                    "股票价格走势",
-                    graph(visuals.line_chart(normalized, "nav", "symbol")),
-                    extra=html.Small("各股首个有效收盘 = 1"),
-                ),
-                card("日收益相关性", graph(visuals.correlation_chart(prices))),
-            ],
-            className="grid-main",
-        ),
-        card(
-            "股票覆盖",
-            table(pd.DataFrame(info["coverage"])),
-            extra=html.Span(info.get("price_basis", ""), className="pill"),
-        ),
-        html.Details(
-            [
-                html.Summary("快照来源与质量记录"),
-                html.Pre(
-                    json.dumps(
-                        info,
-                        ensure_ascii=False,
-                        indent=2,
-                        default=str,
-                    )
-                ),
-            ],
-            className="catalog",
-        ),
-    ]
-
-
 def signal_body(service: ResearchService, run: dict, key: str) -> list:
     """Show a signal's dated scores, latest cross-section and linked study actions.
 
@@ -821,6 +670,10 @@ def signal_validation(service: ResearchService, run: dict, key: str) -> list:
         if "ic" not in run["artifacts"].get(eval_id, []):
             continue
         ic = service.table(run["run_id"], eval_id, "ic")
+        # Old experiments keep their original artifacts.
+        if "cumulative_rank_ic" not in ic:
+            ic["cumulative_rank_ic"] = ic["rank_ic"].cumsum()
+        realized = ic.assign(date=ic["target_date"])
         groups = service.table(run["run_id"], eval_id, "quantiles")
         views.append(
             html.Div(
@@ -830,8 +683,9 @@ def signal_validation(service: ResearchService, run: dict, key: str) -> list:
                         graph(visuals.line_chart(ic, "rank_ic")),
                         extra=html.Small(eval_id),
                     ),
+                    card("累计 Rank IC（收益实现日）", graph(visuals.line_chart(realized, "cumulative_rank_ic"))),
                     card(
-                        "分组未来收益",
+                        f"{node.get('params', {}).get('groups', 3)} 分组未来收益（费前）",
                         graph(
                             visuals.line_chart(
                                 groups,

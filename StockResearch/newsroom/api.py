@@ -33,6 +33,14 @@ def register_api(server: Flask, service: Any) -> None:
     def bad_request(error: Exception) -> tuple:
         return jsonify(error=str(error)), 400
 
+    @bp.get("/feed")
+    def feed() -> Any:
+        """Return general headlines or the feed for the requested issuer."""
+        from .feed import latest
+
+        symbol, name = NewsDesk(service).resolve(request.args.get("symbol"))
+        return jsonify(latest(symbol, name if symbol else ""))
+
     @bp.get("/sources")
     def sources() -> Any:
         return jsonify(sources=SOURCES, evidence_limit=ITEM_LIMIT, maximum_days=7)

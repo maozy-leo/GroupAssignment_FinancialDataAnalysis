@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
-import re
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs
 
@@ -37,7 +36,7 @@ def _layout() -> html.Div:
                                 ("news", "舆情中心", "/news"),
                                 ("data", "数据中心", "/data"),
                                 ("skills", "技能库", "/skills"),
-                                ("backtest", "因子回测", "/backtest"),
+                                ("backtest", "日频回测", "/backtest"),
                                 ("history", "研究历史", "/history"),
                             ]
                         ],
@@ -86,7 +85,8 @@ def create_app(service: ResearchService | None = None) -> Dash:
     from .backtesting import ui as backtesting
     from .factor_library import ui as factor_library
     from .interface import data as data_center
-    from .equity_data import ui as capital_ui
+    from .equity_data.api import register_api as register_capital_api
+    from .equity_data.store import EquityStore
     from .newsroom import api as news_api, ui as news_ui
     from .interface import data_api
     from .skills import ui as skill_views
@@ -98,7 +98,7 @@ def create_app(service: ResearchService | None = None) -> Dash:
     factor_library.register(app, service)
     backtesting.register(app, service)
     data_center.register(app, service)
-    capital_ui.register(app, service)
+    register_capital_api(app.server, EquityStore(service.directory))
     news_api.register_api(app.server, service)
     news_ui.register_callbacks(app, service)
     app.layout = _layout
@@ -136,7 +136,7 @@ def create_app(service: ResearchService | None = None) -> Dash:
                 runs = [r for r in service.history(150) if r["status"] == "completed"]
                 page = [
                     html.Div(
-                        [html.H1("研究历史"), html.P("打开之前的对话，或从一次已完成的实验继续。")],
+                        html.H1("研究历史"),
                         className="heading",
                     ),
                     html.H2("研究会话"),
@@ -229,12 +229,9 @@ def create_app(service: ResearchService | None = None) -> Dash:
         State("url", "search"),
         State("refresh-token", "data"),
         State("question-input", "value", allow_optional=True),
-        State("data-snap", "value", allow_optional=True),
         State("active-run", "value", allow_optional=True),
         State("signal-node", "value", allow_optional=True),
         State("alloc-node", "value", allow_optional=True),
-        State("factor-provider", "value", allow_optional=True),
-        State("factor-names", "value", allow_optional=True),
         prevent_initial_call=True,
         running=[
             (Output("message", "className"), "notice busy", "notice"),
@@ -249,12 +246,9 @@ def create_app(service: ResearchService | None = None) -> Dash:
         search: str,
         revision: int,
         prompt: str | None,
-        selected: str | None,
         run_id: str | None,
         signal: str | None,
         weight: str | None,
-        provider: str | None,
-        names: list | None,
     ) -> tuple:
         """Dispatch one explicit user gesture to its corresponding service operation."""
         trigger = ctx.triggered_id
@@ -307,35 +301,6 @@ def create_app(service: ResearchService | None = None) -> Dash:
             if action == "holdout":
                 child = service.holdout(run_id, fields["holdout-start"], fields["holdout-end"])
                 return studio.href("/results", run=child), no_update, "样本外检验已完成。"
-            if action in {"refresh", "warehouse-snapshot"}:
-                custom = re.split(r"[\s,，;；]+", (fields.get("custom") or "").strip())
-                symbols = list(
-                    dict.fromkeys(
-                        [*(fields.get("symbols") or []), *[s.upper() for s in custom if s]]
-                    )
-                )
-                acquire = (
-                    service.warehouse_subset if action == "warehouse-snapshot" else service.refresh
-                )
-                key = acquire(symbols, fields["fetch-start"], fields["fetch-end"])
-                return (
-                    studio.href("/data", snapshot=key),
-                    int(revision or 0) + 1,
-                    "行情快照已保存。",
-                )
-            if action == "use-snapshot":
-                if not selected:
-                    raise ValueError("请先选择一份行情快照。")
-                return studio.href("/", snapshot=selected), no_update, ""
-            if action == "acquire":
-                if not selected or not names:
-                    raise ValueError("请先选择行情快照和因子。")
-                service.acquire_factors(selected, provider, names)
-                return (
-                    studio.href("/data", snapshot=selected),
-                    int(revision or 0) + 1,
-                    "因子快照已保存。",
-                )
             raise PreventUpdate
         except (ValueError, RuntimeError, OSError) as error:
             return (
@@ -343,73 +308,6 @@ def create_app(service: ResearchService | None = None) -> Dash:
                 no_update,
                 html.Span(str(error), className="problem"),
             )
-
-    @app.callback(Output("factor-choices", "children"), Input("factor-provider", "value"))
-    def factor_choices(provider: str) -> Any:
-        available = [row for row in service.factor_catalog() if row["provider"] == provider]
-        choices = [
-            {
-                "label": row.get("label")
-                or row.get("title")
-                or row.get("name")
-                or row["factor_key"],
-                "value": row["factor_key"],
-            }
-            for row in available
-        ]
-        return views.field(
-            "选择因子",
-            dcc.Dropdown(
-                id="factor-names",
-                multi=True,
-                options=choices,
-                value=[choices[0]["value"]] if choices else [],
-            ),
-        )
-
-    @app.callback(Output("factor-definition", "children"), Input("factor-names", "value"))
-    def factor_definition(names: list | None) -> list:
-        return [
-            html.P(
-                [
-                    html.B(row["factor_key"] + "　"),
-                    row.get("description", ""),
-                    html.A(" 查看来源 ↗", href=row["source_url"], target="_blank")
-                    if row.get("source_url")
-                    else "",
-                ],
-                className="muted",
-            )
-            for row in service.factor_catalog()
-            if row["factor_key"] in (names or [])
-        ]
-
-    @app.callback(Output("factor-vintages", "children"), Input("data-snap", "value"))
-    def saved_factors(market_id: str | None) -> Any:
-        return studio.factor_vintages(service, market_id)
-
-    @app.callback(Output("factor-preview", "children"), Input("factor-preview-select", "value"))
-    def saved_preview(selection: str | None) -> Any:
-        return studio.factor_preview(service, selection) if selection else None
-
-    @app.callback(
-        Output("snap-chart-symbols", "options"),
-        Output("snap-chart-symbols", "value"),
-        Input("data-snap", "value"),
-    )
-    def chart_scope(snapshot: str | None) -> tuple:
-        if not snapshot:
-            return [], []
-        codes = service.snapshot(snapshot)["symbols"]
-        return codes, codes[:8]
-
-    @app.callback(
-        Output("data-body", "children"),
-        Input("snap-chart-symbols", "value"),
-        State("data-snap", "value"),
-    )
-    def render_data(symbols: list[str] | None, snapshot: str | None) -> Any:
-        return views.data_body(service, snapshot, symbols or []) if snapshot else None
 
     @app.callback(
         Output("signal-body", "children"),

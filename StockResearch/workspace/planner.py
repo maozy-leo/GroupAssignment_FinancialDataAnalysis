@@ -343,6 +343,19 @@ class _PlanningSession:
         discovery = [
             tool for tool in MARKET_TOOLS if callable(self.context.get(tool["function"]["name"]))
         ]
+        tools.append(
+            _function(
+                "generate_factor",
+                "请因子代理编写并试算自定义计算代码，返回可直接嵌入研究图的因子节点。",
+                _object(
+                    {
+                        "definition": TEXT,
+                        "alias": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"},
+                    },
+                    ("definition", "alias"),
+                ),
+            )
+        )
         return tools + discovery + SKILL_TOOLS + (CONVERSATION_TOOLS if self.conversational else [])
 
     def _remember_skill(self, name: str) -> dict:
@@ -352,6 +365,22 @@ class _PlanningSession:
 
     def observe(self, name: str, args: dict) -> object:
         """Invoke a read-only research tool and track the evidence used by the agent."""
+        if name == "generate_factor":
+            from .factor_agent import generate_factor
+
+            alias = args["alias"]
+            if alias == "market" or alias in self.fragments:
+                raise ValueError("请为因子选择未使用的节点 ID。")
+            client, model = _connection()
+            try:
+                output = generate_factor(client, model, args["definition"])
+            finally:
+                client.close()
+            if "error" in output:
+                return output
+            node = {"id": alias, **{key: output[key] for key in ("tool", "inputs", "params")}}
+            self.fragments[alias] = [node]
+            return {"alias": alias, "node": node, "test": output["test"]}
         if name == "list_skills":
             return research_skills.skill_catalog()
         if name == "load_skill":
@@ -497,7 +526,9 @@ class _PlanningSession:
                 raise ValueError(f"找不到技能片段 {item['use']!r}，请先调用 compose_skill。")
             nodes.extend(self.fragments[item["use"]])
         applied = {
-            self.fragment_sources[item["use"]] for item in args["plan"]["nodes"] if "use" in item
+            self.fragment_sources[item["use"]]
+            for item in args["plan"]["nodes"]
+            if item.get("use") in self.fragment_sources
         }
         missing = set(self.context.get("selected_skills", [])) - applied
         if missing:
@@ -508,7 +539,7 @@ class _PlanningSession:
         self.validate(plan)
         check_preferences(plan, args["brief"]["factor_preferences"])
         check_timing(plan, args["brief"])
-        if not self.skills:
+        if not self.skills and not any(n["tool"] in {"factor_code", "expression"} for n in nodes):
             raise ValueError("请加载或组合与本方案相关的研究技能，再提交。")
         market = _requested_market(args["market_request"])
         self.trace.append({"tool": "submit_research", "status": "ok", "nodes": len(plan["nodes"])})
@@ -559,6 +590,7 @@ class _PlanningSession:
             "没有指定时自行选择。用 load_skill 阅读适用技能，能直接复用时调用 compose_skill 生成片段。"
             "可在同一轮并行组装多个技能。提交方案时将已生成的完整片段写成 {use: alias}，可直接与常规节点"
             "混合在 nodes 中，外部节点用 alias 引用对应输出。避免手工重复输入已生成片段。"
+            "自定义因子优先调用 generate_factor，让因子代理生成代码并试算。submit_research 用 {use: alias} 引用已测试的节点；propose_plan 直接采用返回的 node。简单公式可直接写 expression。"
             "技能选项与底层工具参数由运行时代码映射；自写节点先用 describe_tools 核对端口和参数。"
             "因子库的 provider/name 必须来自 inspect_factors。market 是隐式行情输入。"
             "涉及市场规模、行业或按公司名称圈定股票池时，先用 inspect_local_market 确认交易日、覆盖及行业原名，"
@@ -575,6 +607,8 @@ class _PlanningSession:
             "方向以原始数值的定义为准。qlib.roc20 是 20 日前价/现价，强动量对应原值 lower；若目录项定义为涨幅，强动量才对应 higher。低值优先用 direction=ascending，或合成时给该因子负系数"
             "再从高到低排序。对小样本结论说明本股票池、区间与覆盖限制。"
             "比较等权基准用 compose_skill(name=portfolio-comparison,bindings={weights:权重节点ID})。"
+            "先选股再用择时过滤已选持仓时，基础 strategy 只按 score 排序；强动量为 descending。"
+            "把基础 weights 接到 timing_overlay，再接独立信号 gate，基准回测直接取基础 weights。"
             "用户只想按因子选前K只时，strategy 的 gate 可省略。策略+基准直接运行两份独立回测。"
             "技能包有额外约束时可直接使用下层金融工具。缺少固定模板并非工具不支持。"
             "构图时保留用户指定窗口、权重、费率、基准与日期。修改方案时保留其他分支。"
@@ -589,6 +623,8 @@ class _PlanningSession:
             "区分两笔累计收益之差（百分点）与两条净值相除减一的相对收益（%）。benchmark_beta 是"
             "对基准日收益回归的斜率，annualized_intercept 是原收益回归年化截距，二者均不证明因果。"
             "实际读到的少量行只支持对应范围的陈述。回答中用 [E1] 等标记引用真实结果。"
+            "解释因子全期表现时先读 evaluate 的 metrics 表。分组只数取 quantiles.members；"
+            "核对预测区间时分别读取 ic 的首尾 date 和 target_date。"
             "调仓时点必须和引擎一致：weekly/monthly 在该周或该月首个交易日收盘形成目标，次日开盘撮合。"
             "期初允许使用评估首日前最近一个收盘信号。没有已实现的日期或成交笔数不要猜测。"
             "每个方案都须用 market_request 确认实际执行的股票代码和研究起止日；除非用户修改，沿用上轮的"
@@ -668,6 +704,10 @@ def _online_turn(session: _PlanningSession, prompt: str) -> ResearchTurn | Propo
                         return session.finish(name, args, model)
                     output = session.observe(name, args)
                     entry = {"tool": name, "status": "ok", "arguments": args}
+                    if name == "generate_factor":
+                        entry["result"] = output
+                        if "error" in output:
+                            entry["status"] = "unsupported"
                     if name in {"compose_skill", "load_skill"}:
                         entry["skill"] = session.skills[args["name"]]
                     if name == "inspect_artifact":

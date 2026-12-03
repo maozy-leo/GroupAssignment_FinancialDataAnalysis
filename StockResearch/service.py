@@ -76,6 +76,7 @@ def _code_signature() -> str:
         "research/engine",
         "backtesting/execution",
         "models/expressions",
+        "models/factor_code",
         "research/factor_inputs",
         "models/factor_optimizer",
         "storage/factor_sources",
@@ -182,14 +183,17 @@ class ResearchService:
 
     def universe(self) -> list[dict]:
         """Return stock codes and display names for market selection."""
-        stocks = {row["symbol"]: row["name"] for row in self.market.universe()}
-        path = self.directory / "warehouse" / "universe.json"
-        if path.is_file():
-            manifest = json.loads(path.read_text(encoding="utf-8"))
-            stocks.update({row["symbol"]: row["name"] for row in manifest["listings"]})
+        stocks = {}
+        warehouse = self.hub.history
+        if warehouse:
+            with warehouse._connection() as db:
+                stocks.update(db.execute(
+                    """SELECT symbol, coalesce(json_extract_string(listing, '$.name'),
+                               json_extract_string(universe_listing, '$.name'), symbol) FROM jobs"""
+                ).fetchall())
         if (self.directory / "datahub" / "daily.duckdb").is_file():
             stocks.update(self.hub.archived_stock_names())
-        return [{"symbol": code, "name": name} for code, name in sorted(stocks.items())]
+        return [{"symbol": code, "name": name} for code, name in sorted(stocks.items())] if stocks else self.market.universe()
 
     def warehouse_status(self) -> dict:
         """Return committed full-market ingestion progress for this workspace."""
@@ -250,15 +254,8 @@ class ResearchService:
         Returns:
             An immutable market snapshot ID for the research graph.
         """
-        from .datahub import LocalCoverageError
-
-        if (self.directory / "warehouse" / "market.duckdb").is_file() or (
-            self.directory / "datahub" / "daily.duckdb"
-        ).is_file():
-            try:
-                return self.warehouse_subset(symbols, start, end)
-            except LocalCoverageError:
-                pass
+        if self.hub.history or self.hub.day().get("date"):
+            return self.warehouse_subset(symbols, start, end)
         return self.refresh(symbols, start, end)
 
     def snapshots(self) -> list[dict]:
@@ -297,6 +294,8 @@ class ResearchService:
         Returns:
             Published vintage ID. Provider failures surface to the caller.
         """
+        if self.hub.history:
+            return self.warehouse_subset(symbols, start, end)
         return self.market.refresh(symbols, start, end)
 
     def catalog(self) -> list[dict]:

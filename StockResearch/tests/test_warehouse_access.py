@@ -115,12 +115,8 @@ class WarehouseAuditTests(unittest.TestCase):
                 [metadata["factor_snapshot_id"], self.code, *self.days],
             ).df()
         factors = long_values.pivot(index=["date", "symbol"], columns="factor_key", values="value")
-        with market._connection() as source:
-            bars = source.execute(
-                "SELECT * EXCLUDE(snapshot_id) FROM bars "
-                "WHERE snapshot_id = ? AND symbol = ? AND date BETWEEN ? AND ?",
-                [metadata["market_snapshot_id"], self.code, *self.days],
-            ).df()
+        rows = market.bars(metadata["market_snapshot_id"])
+        bars = rows.loc[rows.symbol.eq(self.code) & rows.date.between(*self.days)]
         with self.warehouse._connection(write=True) as writer:
             writer.register("real_bars", bars)
             writer.register("real_values", factors.reset_index())

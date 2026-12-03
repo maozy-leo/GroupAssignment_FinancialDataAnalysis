@@ -105,6 +105,42 @@ def build_plan(factor_key: str, revision: str | None, options: dict) -> tuple[di
     return plan, {key: fragment[key] for key in ("skill", "version", "sha256")}
 
 
+def backtest_scope(
+    service: ResearchService, request: dict
+) -> tuple[list[str], str | None, str, str]:
+    """Resolve an evaluation window and its frozen or explicitly selected universe.
+
+    Args:
+        service: Workspace with immutable price snapshots.
+        request: ISO start/end and either snapshot_id or a list of symbols.
+
+    Returns:
+        Resolved symbols, optional snapshot ID and inclusive evaluation dates.
+    """
+    start, end = request.get("start"), request.get("end")
+    try:
+        first, last = date.fromisoformat(start), date.fromisoformat(end)
+    except (TypeError, ValueError) as error:
+        raise ValueError("起止日期应为 YYYY-MM-DD。") from error
+    if start != first.isoformat() or end != last.isoformat():
+        raise ValueError("起止日期应为 YYYY-MM-DD。")
+    if first >= last or last > date.today():
+        raise ValueError("回测起点须早于终点，终点不可晚于今天。")
+    snapshot_id = request.get("snapshot_id")
+    if snapshot_id:
+        if not isinstance(snapshot_id, str):
+            raise ValueError("snapshot_id 须为字符串。")
+        if request.get("symbols"):
+            raise ValueError("请选择已固定的行情快照或本地股票池中的一种。")
+        scope = service.snapshot(snapshot_id)
+        if start < scope["requested_start"] or end > scope["requested_end"]:
+            raise ValueError("回测区间超出行情快照。")
+        symbols = scope["symbols"]
+    else:
+        symbols = _normalized_symbols(request.get("symbols", []))
+    return symbols, snapshot_id, start, end
+
+
 def validate_request(service: ResearchService, request: dict) -> dict[str, Any]:
     """Check the local data scope and executable options before queuing a run.
 
@@ -127,30 +163,20 @@ def validate_request(service: ResearchService, request: dict) -> dict[str, Any]:
     revision = revision or None
     if revision:
         service.factors.library.describe(key, revision)
-    start, end = request.get("start"), request.get("end")
-    try:
-        first, last = date.fromisoformat(start), date.fromisoformat(end)
-    except (TypeError, ValueError) as error:
-        raise ValueError("起止日期应为 YYYY-MM-DD。") from error
-    if first >= last or last > date.today():
-        raise ValueError("回测起点须早于终点，终点不可晚于今天。")
-    snapshot_id = request.get("snapshot_id")
-    if snapshot_id:
-        if request.get("symbols"):
-            raise ValueError("请选择已固定的行情快照或本地股票池中的一种。")
-        scope = service.snapshot(snapshot_id)
-        if start < scope["requested_start"] or end > scope["requested_end"]:
-            raise ValueError("回测区间超出行情快照。")
-        symbols = scope["symbols"]
-    else:
-        symbols = _normalized_symbols(request.get("symbols", []))
+    symbols, snapshot_id, start, end = backtest_scope(service, request)
     if len(symbols) < 2:
         raise ValueError("截面因子回测至少需要两只股票。")
 
     options = request.get("options", {})
     if not isinstance(options, dict):
         raise ValueError("回测选项应为参数对象。")
-    options = {"top_k": min(3, len(symbols)), "groups": min(5, len(symbols)), **options}
+    options = {
+        "top_k": min(3, len(symbols)),
+        "groups": min(5, len(symbols)),
+        "frequency": "daily",
+        "horizon": 1,
+        **options,
+    }
     plan, _ = build_plan(key, revision, options)
     service.validate(plan)
     if options["top_k"] > len(symbols) or options["groups"] > len(symbols):

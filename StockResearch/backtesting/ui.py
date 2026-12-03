@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from ..interface.stock_selection import stock_option
+
 from datetime import date, timedelta
 from typing import TYPE_CHECKING
 
@@ -11,6 +13,7 @@ from dash.exceptions import PreventUpdate
 from .. import studio_views, views
 from ..market import DEFAULT_SYMBOLS
 from .lab import sector_pools, validate_request
+from . import portfolio_ui
 
 if TYPE_CHECKING:
     from ..service import ResearchService
@@ -54,7 +57,7 @@ def factor_description(definition: dict) -> html.Div:
             html.P(f"单位：{definition['unit']}。可用时点：{definition['availability']}"),
             html.P(f"计算或来源字段：{definition['formula']}"),
             html.P(
-                "选股方向由研究者设定。低值优先选取因子值较小的股票，高值优先选取因子值较大的股票。"
+                "选股方向由研究者设定。"
             ),
         ],
         className="catalog",
@@ -71,6 +74,23 @@ def layout(service: ResearchService, query: dict[str, str]) -> list:
     Returns:
         Input controls, an active job monitor and the result area.
     """
+    is_portfolio = query.get("mode") == "portfolio"
+    header = [
+        html.H1("日频回测"),
+        html.Nav(
+            [
+                dcc.Link("因子检验", href="/backtest", className="" if is_portfolio else "active"),
+                dcc.Link(
+                    "组合与择时",
+                    href="/backtest?mode=portfolio",
+                    className="active" if is_portfolio else "",
+                ),
+            ],
+            className="data-tabs",
+        ),
+    ]
+    if is_portfolio:
+        return [*header, *portfolio_ui.layout(service)]
     universe = service.universe()
     catalog = service.factor_catalog()
     options = [
@@ -83,6 +103,7 @@ def layout(service: ResearchService, query: dict[str, str]) -> list:
     releases = service.factors.library.revisions(key) if definition else []
     if definition is None or (revision and revision not in {item["revision"] for item in releases}):
         return [
+            *header,
             views.card(
                 "无法载入指定因子版本",
                 html.P(
@@ -101,13 +122,7 @@ def layout(service: ResearchService, query: dict[str, str]) -> list:
     )
     last = service.jobs.latest("factor_backtest")
     return [
-        html.Div(
-            [
-                html.H1("因子回测"),
-                html.P("按因子选股，与同股票池的等权组合比较净值、成交成本和截面预测能力。"),
-            ],
-            className="heading",
-        ),
+        *header,
         dcc.Store(id="bt-job", data=last["id"] if last else None),
         dcc.Interval(id="bt-poll", interval=4000),
         views.card(
@@ -175,7 +190,7 @@ def layout(service: ResearchService, query: dict[str, str]) -> list:
                                     ("每日", "daily"),
                                 ]
                             ],
-                            value="monthly",
+                            value="daily",
                             clearable=False,
                         ),
                     ),
@@ -213,7 +228,7 @@ def layout(service: ResearchService, query: dict[str, str]) -> list:
                     multi=True,
                     value=list(DEFAULT_SYMBOLS),
                     options=[
-                        {"label": f"{r['symbol']}  {r['name']}", "value": r["symbol"]}
+                        stock_option(r["symbol"], r["name"])
                         for r in universe
                     ],
                 ),
@@ -241,8 +256,8 @@ def layout(service: ResearchService, query: dict[str, str]) -> list:
                                 ("最小佣金（元）", "bt-minfee", 0, 1000, 0.1, 5),
                                 ("滑点（bp）", "bt-slippage", 0, 100, 0.1, 5),
                                 ("单股权重上限", "bt-cap", 0.001, 1, 0.01, 1),
-                                ("检验期限（交易日）", "bt-horizon", 1, 63, 1, 5),
-                                ("分组数", "bt-groups", 2, 10, 1, 3),
+                                ("检验期限（交易日）", "bt-horizon", 1, 63, 1, 1),
+                                ("分组数", "bt-groups", 2, 10, 1, 5),
                             ]
                         ],
                         className="parameter-grid",
@@ -264,6 +279,8 @@ def register(app: Dash, service: ResearchService) -> None:
         app: Main Dash application.
         service: Workspace used by both interactive and independent research.
     """
+
+    portfolio_ui.register(app, service)
 
     @app.callback(
         Output("bt-version", "options"),

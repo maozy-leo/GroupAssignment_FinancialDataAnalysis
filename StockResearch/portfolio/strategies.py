@@ -63,11 +63,11 @@ def strategy_weights(
     dates = decision_dates(prices.index, start, params["frequency"])
     # Alphabetical order resolves ties reproducibly across different input column orders.
     symbols = prices.columns.sort_values()
-    scores = score.loc[dates, symbols]
+    scores = score.reindex(index=dates, columns=symbols)
     eligible = np.isfinite(scores) & prices.loc[dates, symbols].notna()
     gates = None
     if gate is not None:
-        gates = gate.loc[dates, symbols]
+        gates = gate.reindex(index=dates, columns=symbols)
         eligible &= np.isfinite(gates) & gates.gt(params["threshold"])
     direction = params.get("direction", "descending")
     if direction not in {"ascending", "descending"}:
@@ -103,6 +103,7 @@ def strategy_weights(
                 "cash_weight": (1 - exposure).clip(lower=0),
                 "target_turnover": turnover,
                 "eligible_count": eligible.sum(axis=1),
+                "missing_score_count": (~np.isfinite(scores)).sum(axis=1),
                 "selected_count": selected.sum(axis=1),
             }
         )

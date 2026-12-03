@@ -12,10 +12,13 @@ import re
 from urllib.parse import urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
+from xml.etree import ElementTree
+from email.utils import parsedate_to_datetime
+
 import requests
 
 CHINA = ZoneInfo("Asia/Shanghai")
-SOURCES = {"sina": "新浪财经滚动", "eastmoney": "东方财富新闻检索", "cninfo": "巨潮资讯公告"}
+SOURCES = {"chinanews": "中国新闻网财经", "sina": "新浪财经滚动", "eastmoney": "东方财富新闻检索", "cninfo": "巨潮资讯公告"}
 ITEM_LIMIT = 18
 
 # Alternative issuer names are resolved against the installed stock master before searching.
@@ -127,13 +130,13 @@ class PublicNews:
         else:
             response = requests.get(url, params=params, **options)
         response.raise_for_status()
-        return response.content.decode("utf-8-sig")
+        return response.content.decode(response.apparent_encoding or "utf-8").lstrip("\ufeff") if "chinanews.com.cn" in url else response.content.decode("utf-8-sig")
 
     def sina(self) -> list[Article]:
         """Read the newest entries of Sina's public stock-news feed."""
         payload = self._request(
             "https://feed.mix.sina.com.cn/api/roll/get",
-            {"pageid": 153, "lid": 2516, "num": 50, "page": 1},
+            {"pageid": 153, "lid": 2516 if self.symbol else 2515, "num": 50, "page": 1},
             "https://finance.sina.com.cn/",
         )
         result = json.loads(payload)["result"]
@@ -156,7 +159,7 @@ class PublicNews:
         """Search Eastmoney's news index for a stock name or domestic equity-market coverage."""
         arguments = {
             "uid": "",
-            "keyword": self.name or "A股",
+            "keyword": self.name or "宏观经济",
             "type": ["cmsArticleWebOld"],
             "client": "web",
             "clientType": "web",
@@ -191,6 +194,25 @@ class PublicNews:
             )
             for row in rows
         ]
+
+    def chinanews(self) -> list[Article]:
+        """Read the China News Service finance RSS feed with publisher timestamps."""
+        payload = self._request("https://www.chinanews.com.cn/rss/finance.xml", {}, "https://www.chinanews.com.cn/")
+        try:
+            items = ElementTree.fromstring(payload).findall(".//item")
+        except ElementTree.ParseError as error:
+            raise ValueError("财经 RSS 格式无效。") from error
+        articles = []
+        for item in items:
+            stamp = item.findtext("pubDate")
+            if not stamp:
+                continue
+            articles.append(Article(
+                plain(item.findtext("title")), plain(item.findtext("description")),
+                safe_link(item.findtext("link") or "", "chinanews.com.cn"),
+                "中国新闻网", "chinanews", parsedate_to_datetime(stamp).astimezone(CHINA).isoformat(),
+            ))
+        return articles
 
     def cninfo(self) -> list[Article]:
         """Read public issuer notices. The provider usually reports a publication date only."""
@@ -250,7 +272,7 @@ class PublicNews:
         groups: dict[str, list[Article]] = {}
         coverage: dict[str, dict] = {}
         with ThreadPoolExecutor(max_workers=3) as pool:
-            fetchers = {"sina": self.sina, "eastmoney": self.eastmoney, "cninfo": self.cninfo}
+            fetchers = {"chinanews": self.chinanews, "sina": self.sina, "eastmoney": self.eastmoney, "cninfo": self.cninfo}
             futures = {key: pool.submit(fetchers[key]) for key in sources}
             for key, future in futures.items():
                 try:
@@ -290,7 +312,14 @@ class PublicNews:
         if not article.title or not article.url or not self.start <= stamp <= self.now:
             return False
         if not self.symbol:
-            return True
+            return any(
+                term in article.title + " " + article.excerpt
+                for term in (
+                    "央行", "经济", "国务院", "财政", "政策", "美联储", "通胀", "利率",
+                    "贸易", "关税", "外交", "国际", "能源", "原油", "降息", "就业", "GDP",
+                    "通报", "突发", "地震", "峰会", "统计局", "货币", "发改委",
+                )
+            )
         code = self.symbol.split(".")[0]
         if article.code:
             return article.code == code

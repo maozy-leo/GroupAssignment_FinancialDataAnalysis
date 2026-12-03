@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date, timedelta
 from typing import TYPE_CHECKING
 
 from dash import Dash, Input, Output, State, ctx, dcc, html
@@ -10,9 +11,27 @@ import pandas as pd
 
 from .. import views
 from ..factor_library import ui as factors_ui
+from .stock_selection import stock_option
+from ..equity_data.store import EquityStore
+from ..equity_data.query import CapitalResearch
+from .observation_charts import observation_chart
 
 if TYPE_CHECKING:
     from ..service import ResearchService
+
+
+CAPITAL = {"total_shares": "总股本（股）", "circulating_a_shares": "流通 A 股（股）",
+           "total_market_cap": "总市值（元）", "circulating_a_market_cap": "流通 A 股市值（元）"}
+
+MEASURES = {
+    **CAPITAL,
+    "open": "开盘价（元）",
+    "high": "最高价（元）",
+    "low": "最低价（元）",
+    "close": "收盘价（元）",
+    "volume": "成交量（股）",
+    "amount": "成交额（元）",
+}
 
 
 def layout(service: ResearchService, query: dict[str, str]) -> list:
@@ -25,41 +44,101 @@ def layout(service: ResearchService, query: dict[str, str]) -> list:
     Returns:
         Local data browser, factor library and reproducible research exports.
     """
-    from ..equity_data.ui import section as capital_section
 
     latest = service.hub.day().get("date")
     job = service.jobs.latest("sync_market_day")
-    snaps = service.snapshots()
-    selected = query.get("snapshot")
-    legacy = views.data_page(service, snaps, selected)
-    return [
+    tabs = {"quotes": "股票数据", "factors": "因子库"}
+    tab = query.get("tab", "quotes")
+    tab = tab if tab in tabs else "quotes"
+    header = [
         html.Div(
             [
+                html.H1("数据中心"),
                 html.Div(
-                    [html.H1("数据中心"), html.P("本地沪深股票日线、交易日历、行业分类与因子。")]
+                    [
+                        html.Button("同步最新交易日", id="hub-sync", className="btn"),
+                    ],
+                    className="pager-controls",
                 ),
-                html.Button("同步最新交易日", id="hub-sync", className="btn"),
             ],
             className="heading page-toolbar",
         ),
         dcc.Store(id="hub-job", data=job["id"] if job else None),
-        dcc.Store(
-            id="hub-published-job", data=job["id"] if job and job["status"] == "completed" else None
-        ),
         dcc.Interval(id="hub-tick", interval=30_000),
         html.Div(id="hub-sync-feedback", role="status"),
         html.Div(id="hub-summary"),
+        html.Nav(
+            [
+                dcc.Link(label, href=f"/data?tab={key}", className="active" if key == tab else "")
+                for key, label in tabs.items()
+            ],
+            className="data-tabs",
+        ),
+    ]
+    if tab == "factors":
+        return [*header, factors_ui.layout(service)]
+    day = query.get("date") or latest
+    return [
+        *header,
+        dcc.Store(
+            id="hub-published-job", data=job["id"] if job and job["status"] == "completed" else None
+        ),
         views.card(
-            "交易日明细",
+            "日行情",
+            dcc.RadioItems(
+                id="hub-mode",
+                options={"cross": "单日截面", "series": "个股时序"},
+                value="series" if query.get("symbol") else "cross",
+                inline=True,
+            ),
             html.Div(
                 [
                     views.field(
                         "交易日期",
-                        dcc.Input(id="hub-date", type="date", value=query.get("date") or latest),
+                        dcc.Input(id="hub-date", type="date", value=day),
                     ),
                     views.field(
-                        "股票代码或名称",
-                        dcc.Input(id="hub-search", placeholder="按代码或简称筛选", debounce=True),
+                        "指标",
+                        dcc.Dropdown(
+                            id="hub-measure",
+                            options=MEASURES,
+                            value="total_market_cap" if query.get("symbol") else "close",
+                            clearable=False,
+                        ),
+                    ),
+                ],
+                className="parameter-grid",
+            ),
+            html.Div(
+                [
+                    views.field(
+                        "起始日期",
+                        dcc.Input(
+                            id="hub-from",
+                            type="date",
+                            value=(date.fromisoformat(day) - timedelta(days=90)).isoformat()
+                            if day
+                            else None,
+                        ),
+                    ),
+                    views.field(
+                        "股票代码",
+                        dcc.Dropdown(
+                            id="hub-symbol", multi=True, value=[query.get("symbol") or "000001.SZ"],
+                            options=[stock_option(r["symbol"], r["name"]) for r in service.universe()],
+                        ),
+                    ),
+                ],
+                id="hub-series-fields",
+                className="parameter-grid",
+                style={"display": "none"},
+            ),
+            dcc.Loading(html.Div(id="hub-chart"), delay_show=180),
+            html.Div(
+                [
+                    views.field(
+                        "截面筛选",
+                        dcc.Input(id="hub-search", placeholder="代码或名称", debounce=True),
                     ),
                     html.Div(
                         [
@@ -70,18 +149,31 @@ def layout(service: ResearchService, query: dict[str, str]) -> list:
                     ),
                 ],
                 className="parameter-grid",
+                id="hub-cross-fields",
             ),
             dcc.Store(id="hub-page", data=1),
             dcc.Loading(html.Div(id="hub-rows"), delay_show=180),
         ),
-        capital_section(service, query),
-        factors_ui.layout(service),
-        html.Details(
-            [html.Summary("研究快照与版本"), *legacy],
-            className="catalog",
-            open=bool(query.get("snapshot")),
-        ),
     ]
+
+
+def _matching_quotes(
+    service: ResearchService,
+    quotes: pd.DataFrame,
+    day: str,
+    search: str | None,
+) -> pd.DataFrame:
+    """Attach dated stock names and filter the cross section by literal code or name."""
+    names = service.hub.symbols(day).set_index("symbol")["name"]
+    quotes = quotes.assign(name=quotes.symbol.map(names))
+    term = (search or "").strip().upper()
+    if not term:
+        return quotes
+    matches = [
+        term.casefold() in stock_option(row.symbol, row.name or "")["search"].casefold()
+        for row in quotes.fillna({"name": ""}).itertuples()
+    ]
+    return quotes.loc[matches]
 
 
 def register(app: Dash, service: ResearchService) -> None:
@@ -91,6 +183,62 @@ def register(app: Dash, service: ResearchService) -> None:
         app: Main Dash application.
         service: Active workspace with isolated history and daily partitions.
     """
+
+    @app.callback(
+        Output("hub-chart", "children"),
+        Output("hub-series-fields", "style"),
+        Output("hub-cross-fields", "style"),
+        Input("hub-mode", "value"),
+        Input("hub-measure", "value"),
+        Input("hub-date", "value"),
+        Input("hub-from", "value"),
+        Input("hub-symbol", "value"),
+        Input("hub-search", "value"),
+        Input("hub-tick", "n_intervals"),
+    )
+    def chart(
+        mode: str,
+        field: str,
+        day: str | None,
+        start: str | None,
+        symbol: list[str] | None,
+        search: str | None,
+        _tick: int,
+    ) -> tuple:
+        cross = mode == "cross"
+        hidden = {"display": "none"}
+        styles = (hidden, {}) if cross else ({}, hidden)
+        if not day or field not in MEASURES:
+            return "请选择日期和指标。", *styles
+        if not cross and (not symbol or not start or start > day):
+            return "请输入股票代码并检查起止日期。", *styles
+        try:
+            symbols = None if cross else symbol
+            if field in CAPITAL:
+                quotes = CapitalResearch(EquityStore(service.directory)).observations(day if cross else start, day, symbols)
+            else:
+                quotes = service.hub.bars(symbols, day if cross else start, day)
+            if cross and search:
+                quotes = _matching_quotes(
+                    service,
+                    quotes,
+                    day,
+                    search,
+                )
+            chart_body = observation_chart(
+                quotes,
+                field,
+                MEASURES[field],
+                cross_section=cross,
+            )
+            if not cross and not quotes.empty:
+                chart_body = [
+                    chart_body,
+                    views.table(quotes[["date", "symbol", field]].tail(25), 25),
+                ]
+            return chart_body, *styles
+        except ValueError as error:
+            return str(error), *styles
 
     @app.callback(
         Output("hub-job", "data"), Input("hub-sync", "n_clicks"), prevent_initial_call=True
@@ -132,7 +280,9 @@ def register(app: Dash, service: ResearchService) -> None:
                     elif capital["state"] == "unpublished":
                         feedback += "。股本市值来源尚未发布该日数据。"
                     else:
-                        feedback += f"。股本市值已归档 {capital['observed']:,}/{capital['expected']:,} 只。"
+                        feedback += (
+                            f"。股本市值已归档 {capital['observed']:,}/{capital['expected']:,} 只。"
+                        )
         states = {
             "downloading": "下载中",
             "supervised": "等待续传或审计",
@@ -140,7 +290,8 @@ def register(app: Dash, service: ResearchService) -> None:
             "verified": "审计通过",
             "paused": "已暂停",
         }
-        history_state = states.get(history.get("state"), "尚未初始化")
+        state = history.get("state")
+        history_state = states.get(state, "尚未初始化")
         if history.get("failed"):
             history_state += f" · {history['failed']} 只待重试"
         metrics = views.metrics(
@@ -156,13 +307,16 @@ def register(app: Dash, service: ResearchService) -> None:
 
         industry = hub.get("sector_history") or {}
         if industry.get("required"):
-            return feedback, [
-                metrics,
-                html.Small(
-                    f"历史行业归档 · {industry['verified']} / {industry['required']} 期已核验"
-                    f" · {industry['start']} 至 {industry['end']}"
-                ),
-            ]
+            return (
+                feedback,
+                [
+                    metrics,
+                    html.Small(
+                        f"历史行业归档 · {industry['verified']} / {industry['required']} 期已核验"
+                        f" · {industry['start']} 至 {industry['end']}"
+                    ),
+                ],
+            )
         return feedback, metrics
 
     @app.callback(
@@ -186,6 +340,7 @@ def register(app: Dash, service: ResearchService) -> None:
         Input("hub-next", "n_clicks"),
         Input("hub-date", "value"),
         Input("hub-search", "value"),
+        Input("hub-measure", "value"),
         State("hub-page", "data"),
     )
     def navigate(
@@ -193,6 +348,7 @@ def register(app: Dash, service: ResearchService) -> None:
         _next: int,
         _day: str,
         _term: str,
+        _measure: str,
         page: int,
     ) -> int:
         if ctx.triggered_id == "hub-next":
@@ -209,32 +365,40 @@ def register(app: Dash, service: ResearchService) -> None:
         Input("hub-search", "value"),
         Input("hub-page", "data"),
         Input("hub-tick", "n_intervals"),
+        Input("hub-mode", "value"),
+        Input("hub-measure", "value"),
     )
     def browse(
         day: str | None,
         search: str | None,
         page: int | None,
         _tick: int,
+        mode: str,
+        measure: str,
     ) -> tuple:
+        if mode == "series" or measure not in MEASURES:
+            return None, True, True
         if not day:
             return "本地尚无已发布行情。", True, True
         info = service.hub.day(day)
         if info.get("date") != day or not info.get("observed"):
             return "所选日期没有已保存的交易日行情。", True, True
         quotes = service.hub.bars(None, day, day)
-        names = service.hub.symbols(day).set_index("symbol")["name"]
-        quotes["name"] = quotes.symbol.map(names)
-        term = (search or "").strip().upper()
-        if term:
-            quotes = quotes.loc[
-                quotes.symbol.str.contains(term, regex=False)
-                | quotes.name.fillna("").str.upper().str.contains(term, regex=False)
-            ]
+        if measure in CAPITAL:
+            capital = CapitalResearch(EquityStore(service.directory)).observations(day, day, None)
+            quotes = quotes.merge(capital[["symbol", measure]], on="symbol", how="left",
+                                  validate="one_to_one")
+        quotes = _matching_quotes(
+            service,
+            quotes,
+            day,
+            search,
+        )
         count = len(quotes)
         pages = max(1, (count + 24) // 25)
         number = min(pages, max(1, int(page or 1)))
         rows = (
-            quotes.sort_values("amount", ascending=False)
+            quotes.sort_values([measure, "symbol"], ascending=[False, True])
             .iloc[(number - 1) * 25 : number * 25]
             .copy()
         )
@@ -243,7 +407,7 @@ def register(app: Dash, service: ResearchService) -> None:
         rows["涨跌幅"] = ((rows.close / rows.preclose.where(rows.preclose > 0) - 1) * 100).map(
             lambda v: f"{v:.2f}%" if pd.notna(v) else "—"
         )
-        rows["成交额（亿元）"] = (rows.amount / 1e8).round(3)
+        decimals = 0 if measure == "volume" else 2
         body = [
             html.Tr(
                 [
@@ -253,9 +417,8 @@ def register(app: Dash, service: ResearchService) -> None:
                         )
                     ),
                     html.Td(r["name"]),
-                    html.Td(f"{r['close']:.2f}"),
+                    html.Td(f"{r[measure]:,.{decimals}f}" if pd.notna(r[measure]) else "—"),
                     html.Td(r["涨跌幅"]),
-                    html.Td(f"{r['成交额（亿元）']:.3f}"),
                     html.Td("交易" if r["tradable"] else "停牌"),
                 ]
             )
@@ -264,7 +427,7 @@ def register(app: Dash, service: ResearchService) -> None:
         return (
             [
                 html.Small(
-                    f"按成交额排序 · {count:,} 只 · 第 {number} / {pages} 页 · 当日覆盖 {info['observed']:,}/{info['expected']:,}"
+                    f"{count:,} 只 · 第 {number} / {pages} 页 · 按{MEASURES[measure]}降序"
                 ),
                 html.Div(
                     html.Table(
@@ -276,9 +439,8 @@ def register(app: Dash, service: ResearchService) -> None:
                                         for t in [
                                             "代码",
                                             "名称",
-                                            "收盘价",
+                                            MEASURES[measure],
                                             "涨跌幅",
-                                            "成交额（亿元）",
                                             "状态",
                                         ]
                                     ]

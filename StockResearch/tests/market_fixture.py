@@ -22,4 +22,19 @@ def copy_archive(source: Path, directory: Path) -> Path:
         wal = source.with_name(source.name + ".wal")
         if wal.is_file():
             shutil.copyfile(wal, directory / wal.name)
+    if source.name == "market.duckdb":
+        from StockResearch.market import StockMarket
+        import json
+
+        original = StockMarket(source)
+        replica = StockMarket(target)
+        for manifest in replica.snapshots():
+            if not manifest.pop("warehouse_reference", False):
+                continue
+            identifier = manifest["snapshot_id"]
+            observations = original.bars(identifier)
+            with replica._connection(write=True) as db:
+                db.register("observations", observations)
+                db.execute("INSERT INTO bars BY NAME SELECT ? AS snapshot_id,* FROM observations", [identifier])
+                db.execute("UPDATE snapshots SET metadata=? WHERE snapshot_id=?", [json.dumps(manifest), identifier])
     return target

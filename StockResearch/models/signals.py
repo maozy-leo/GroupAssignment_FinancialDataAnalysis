@@ -282,12 +282,19 @@ def evaluate_signal(
     Returns:
         Daily IC, quantile observations and aggregate diagnostic metrics.
     """
+    # Membership is fixed at signal time, before future prices determine label coverage.
+    score_count = scores.count(axis=1)
+    ranks_at_close = scores.rank(axis=1)
+    bins = (ranks_at_close.sub(1).div(score_count, axis=0) * groups).apply(np.floor).add(1)
+    valid_origin = score_count.ge(groups) & scores.nunique(axis=1).gt(1) & target_dates.notna()
+    bins = bins.loc[valid_origin]
+
     complete = scores.notna() & labels.notna()
     scores = scores.where(complete)
     labels = labels.where(complete)
     count = complete.sum(axis=1)
     rank = scores.rank(axis=1)
-    ic = rank.corrwith(labels.rank(axis=1), axis=1).where(count >= max(3, groups))
+    ic = rank.corrwith(labels.rank(axis=1), axis=1).where(count >= 2)
     ic_table = (
         pd.DataFrame(
             {
@@ -300,15 +307,15 @@ def evaluate_signal(
         .rename_axis("date")
         .reset_index()
     )
+    ic_table["cumulative_rank_ic"] = ic_table["rank_ic"].cumsum()
     # Tied scores share a quantile; cells with equal scores convey no ordering.
-    bins = (rank.sub(1).div(count, axis=0) * groups).apply(np.floor).add(1)
     grouped = long_panel(bins, "group").merge(
-        long_panel(labels, "forward_return"), on=["date", "symbol"]
+        long_panel(labels, "forward_return"), on=["date", "symbol"], how="left"
     )
-    grouped = grouped.loc[grouped["date"].isin(ic_table["date"])]
     quantiles = grouped.groupby(["date", "group"], as_index=False).agg(
         forward_return=("forward_return", "mean"),
-        observations=("symbol", "size"),
+        observations=("forward_return", "count"),
+        members=("symbol", "size"),
     )
     quantiles["target_date"] = quantiles["date"].map(target_dates)
     quantiles["group"] = quantiles["group"].astype(int)
@@ -325,4 +332,10 @@ def evaluate_signal(
         spread = (spreads[groups] - spreads[1]).dropna()
         if not spread.empty:
             summary["mean_top_minus_bottom"] = spread.mean()
-    return {"ic": ic_table, "quantiles": quantiles, "metrics": pd.DataFrame([summary])}
+    coverage = pd.DataFrame({
+        "factor_observations": score_count,
+        "missing_factor": scores.shape[1] - score_count,
+        "matched_returns": count,
+        "group_eligible": valid_origin,
+    }).rename_axis("date").reset_index()
+    return {"ic": ic_table, "quantiles": quantiles, "coverage": coverage, "metrics": pd.DataFrame([summary])}

@@ -82,6 +82,7 @@ class _Run:
         elif tool in {
             "signal",
             "expression",
+            "factor_code",
             "transform",
             "combine",
             "learn",
@@ -131,6 +132,10 @@ class _Run:
                 )
             elif tool == "signal":
                 panel, tables = signal_panel(self.prices, self.opening, params)
+            elif tool == "factor_code":
+                from StockResearch.models.factor_code import FactorProgram
+
+                panel = FactorProgram.parse(params["body"]).compute(self.prices, self.bars)
             elif tool == "expression":
                 from StockResearch.models.expressions import evaluate_formula
 
@@ -153,6 +158,12 @@ class _Run:
                 params,
             )
             self.panels[name] = targets
+        elif tool == "timing_overlay":
+            weights = self.panels[inputs["weights"]]
+            gate = self.panels[inputs["gate"]].reindex_like(weights)
+            targets = weights.where(gate.gt(0) & np.isfinite(gate), 0.0)
+            self.panels[name] = targets
+            tables["weights"] = long_panel(targets, "weight")
         elif tool == "allocate":
             targets, tables = allocate(
                 self.prices,

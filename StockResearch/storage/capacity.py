@@ -62,12 +62,25 @@ def _materialize_sample(
     symbols = sorted(metadata["symbols"])[:max_symbols]
     connection.execute("CREATE TEMP TABLE universe(symbol VARCHAR PRIMARY KEY)")
     connection.executemany("INSERT INTO universe VALUES (?)", [(symbol,) for symbol in symbols])
-    connection.execute(
-        "CREATE TEMP TABLE sampled_bars AS "
-        "SELECT b.* EXCLUDE(snapshot_id) FROM m.bars b JOIN universe USING(symbol) "
-        "WHERE b.snapshot_id = ? ORDER BY symbol, date",
-        [metadata["market_snapshot_id"]],
-    )
+    market_id = metadata["market_snapshot_id"]
+    manifest = json.loads(connection.execute(
+        "SELECT metadata FROM m.snapshots WHERE snapshot_id=?", [market_id]
+    ).fetchone()[0])
+    if manifest.get("warehouse_reference"):
+        from ..datahub import DataHub
+
+        path = connection.execute("SELECT path FROM duckdb_databases() WHERE database_name='m'").fetchone()[0]
+        frame = DataHub(Path(path).parent).bars(symbols, manifest["requested_start"], manifest["requested_end"])
+        connection.register("source_observations", frame)
+        connection.execute("CREATE TEMP TABLE sampled_bars AS SELECT * FROM source_observations ORDER BY symbol,date")
+        connection.unregister("source_observations")
+    else:
+        connection.execute(
+            "CREATE TEMP TABLE sampled_bars AS "
+            "SELECT b.* EXCLUDE(snapshot_id) FROM m.bars b JOIN universe USING(symbol) "
+            "WHERE b.snapshot_id = ? ORDER BY symbol, date",
+            [metadata["market_snapshot_id"]],
+        )
     connection.execute(
         "CREATE TEMP TABLE sampled_long AS "
         "SELECT b.* FROM f.factor_observations b JOIN universe USING(symbol) "

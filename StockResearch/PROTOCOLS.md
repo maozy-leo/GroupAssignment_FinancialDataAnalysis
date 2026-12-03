@@ -38,6 +38,7 @@
 | 研究 Agent 的 `read_local_capital` 与 `read_archived_news` | 前者按股票、交易日和口径读取股本市值。后者仅返回指定带时区截止时点之前已生成的舆情与来源。查询受研究截止时间和行数约束。 |
 | `GET /skills`、`GET /skills/<name>`、`POST /skills/<name>/compose` | 发现和组合技能。向研究会话发消息时可传 `selected_skills`，空列表交由 Agent 选择。 |
 | `POST /backtests/factors` | 提交因子键、可选发布版本、区间、股票清单或已有行情切片，以及方向、频率、费用等选项。 |
+| `POST /backtests/portfolios` | 提交组合配置、可选择时公式与交易费用，返回策略与等权基准的回测任务。 |
 | `GET /jobs/<id>` | 当日行情同步、因子库同步和独立回测均先返回 HTTP 202 与任务 ID。轮询 `status`，完成时读 `result`，失败时读 `error`。 |
 
 下面的请求从本地股票历史构建市净率回测。返回任务完成后，使用 `result.run_id` 打开 `/results?run=<run_id>`。同一股票池、同一费用假设的等权对照会随策略一起执行。
@@ -47,6 +48,38 @@ curl -sS http://127.0.0.1:8050/api/v1/backtests/factors \
   -H 'Content-Type: application/json' \
   -d '{"factor_key":"baostock.pb_mrq","symbols":["600036.SH","600519.SH","000858.SZ"],"start":"2024-01-01","end":"2024-12-31","options":{"direction":"ascending","frequency":"monthly","top_k":2,"groups":3}}'
 ```
+
+## 日频组合与择时
+
+`POST /api/v1/backtests/portfolios` 接受以下请求。也可以用 `snapshot_id` 指定已有行情版本，此时省略 `symbols` 和 `warmup_start`。直接调用 Python 时使用 `StockResearch.backtesting.portfolio.run_portfolio_backtest(service, request)`。
+
+```json
+{
+  "symbols": ["000001.SZ", "000002.SZ", "000063.SZ"],
+  "start": "2024-01-02",
+  "end": "2024-06-28",
+  "warmup_start": "2023-09-01",
+  "allocation": {"method": "min_variance", "lookback": 60, "max_weight": 0.5, "frequency": "daily"},
+  "signals": {"timing": "close > mean(close, 20)"},
+  "execution": {"commission_bps": 2.5, "minimum_commission": 5, "slippage_bps": 5}
+}
+```
+
+配置器先在调仓日收盘计算目标，再保留择时信号为正的持仓，剩余预算持现。信号缺失时对应股票的目标权重为零。策略与等权基准均在次日开盘按相同费用和成交约束撮合。可选的 `signals.alpha` 为组合配置提供收益观点。完整参数见 `GET /api/v1/catalog` 中的 `allocate`、`expression` 和 `backtest`。结果中的 `portfolio.weights` 为择时前权重，启用择时后可在 `timed.weights` 查看实际提交的目标。
+
+因子检验按信号日的分数冻结组别，相同分数归入同一组。分组收益是组内有实际远期收益的股票的费前均值，`members` 记录入组数，`observations` 记录实现收益的股票数。多日持有期可以重叠。累计 Rank IC 是有效截面 Rank IC 的算术累加，按收益实现日绘图。
+
+## 自定义因子代码
+
+研究代理调用 `generate_factor`，将定义交给因子代理。因子代理生成固定模板的函数体，例如：
+
+```python
+momentum = ret(close, 20)
+relative_volume = volume / mean(volume, 10)
+return rank(momentum) * relative_volume
+```
+
+模板对齐同一快照中的复权开高低收、成交量（股）与成交额（元）。函数体支持局部赋值、算术、比较和登记的时序及截面算子。运行器解释经过检查的语法树，并比较完整样本与截短样本的历史输出。试算失败会向因子代理返回诊断，最多生成三次。通过后，`factor_code` 节点把函数体随研究图保存，产出可发布的 `signals` 表。试算检验数据形状、有效值和时点一致性，预测能力由真实行情回测评估。
 
 ## 从研究信号发布可复用的因子
 

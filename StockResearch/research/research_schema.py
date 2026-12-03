@@ -106,6 +106,12 @@ TOOLS = {
             "learning_rate": _number(0.05, 0.001, 1),
         },
     ),
+    "factor_code": _tool(
+        "signal",
+        "在固定日线模板上计算已试算的因子函数体，可由 generate_factor 生成。",
+        {"prices": "market"},
+        {"body": {"type": "string", "minLength": 1, "maxLength": 4000}},
+    ),
     "expression": _tool(
         "signal",
         "自定义时点可见的股票因子表达式。示例：rank(ret(close, 20)) - rank(std(ret(close, 1), 20))。",
@@ -186,6 +192,12 @@ TOOLS = {
             "frequency": _choice("daily", "weekly", "monthly"),
         },
     ),
+    "timing_overlay": _tool(
+        "weights",
+        "在基础组合调仓日按逐股信号择时。信号为正时保留原权重，其余预算持现。",
+        {"weights": "weights", "gate": "signal"},
+        {},
+    ),
     "allocate": _tool(
         "weights",
         "以可用预测及历史或预测协方差构建受限目标权重。",
@@ -245,6 +257,7 @@ TOOLS = {
 }
 
 
+TOOLS["factor_code"]["parameters"]["required"] = ["body"]
 TOOLS["factor"]["parameters"]["required"] = ["provider", "name"]
 
 
@@ -326,6 +339,10 @@ def ordered_nodes(plan: dict) -> list[dict]:
         if tool == "allocate" and registered[name]["params"]["method"] == "black_litterman":
             if "alpha" not in inputs:
                 raise ValueError(f"节点 {name} 的 Black–Litterman 配置需要上游 alpha 观点。")
+        if tool == "factor_code":
+            from StockResearch.models.factor_code import check_factor_code
+
+            check_factor_code(params["body"])
         if tool == "expression":
             from StockResearch.expressions import validate_formula
 

@@ -341,7 +341,13 @@ class MarketReader:
             Observed OHLCV records and coverage. Pre-listing dates have no records.
         """
         sessions = self._window(end, count)
-        bars = self.hub.bars([symbol], sessions[0], end).sort_values("date")
+        first = (date.fromisoformat(sessions[0]) - timedelta(days=60)).isoformat()
+        bars = self.hub.bars([symbol], first, end).sort_values("date").copy()
+        for field in ("close", "adj_close"):
+            if field in bars:
+                for window in (5, 10, 20):
+                    bars[f"{field}_ma{window}"] = bars[field].rolling(window).mean()
+        bars = bars.loc[pd.to_datetime(bars.date) >= pd.Timestamp(sessions[0])]
         if bars.empty or str(bars.iloc[-1]["date"])[:10] != end:
             raise ValueError(f"{symbol} 在 {end} 没有可用行情。")
         selected = _prices(bars)[
@@ -351,6 +357,8 @@ class MarketReader:
                 "high",
                 "low",
                 "close",
+                *[key for key in bars if "_ma" in key],
+                *[key for key in ("adj_open", "adj_high", "adj_low", "adj_close") if key in bars],
                 "preclose",
                 "volume",
                 "amount",

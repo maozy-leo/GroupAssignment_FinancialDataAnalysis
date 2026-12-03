@@ -122,7 +122,7 @@ def layout(name: str | None = None) -> list:
     )
     return [
         html.Div(
-            [html.H1("研究技能库"), html.P("查看方法、输入与参数，选择后可直接带入研究工作台。")],
+            html.H1("研究技能库"),
             className="heading",
         ),
         html.Div([html.Div(cards, className="skill-list"), detail], className="skill-library-grid"),

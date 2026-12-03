@@ -19,18 +19,26 @@ if TYPE_CHECKING:
 IDEAS = {
     "factor": (
         "因子检验",
-        "动量因子能预测未来收益吗？",
-        "检验股票池20日动量预测未来5日收益的能力，展示每日 Rank IC 和分组收益。",
+        "按波动率调整的五日反转能预测次日收益吗？",
+        "请用因子代理生成代码。因子为过去 5 日复权收盘收益取负，除以过去 20 日"
+        "单日收盘收益的样本标准差，分母为零时留空。用每日截面 Rank IC 和五分组"
+        "费前收益检验其对下一交易日开盘至收盘收益的预测能力。",
     ),
     "portfolio": (
-        "组合对照",
-        "风险平价能降低组合回撤吗？",
-        "比较月度风险平价和等权股票组合，保持相同交易成本，分析净值与最大回撤。",
+        "组合优化",
+        "最小方差组合能比等权组合少承担多少风险？",
+        "用过去 60 个交易日的收益估计最小方差组合，每周首个交易日收盘调仓，"
+        "单股权重上限 40%。和相同股票池、同频率的等权基准比较年化波动率、"
+        "最大回撤和扣费收益。两组初始资金各 100 万元，佣金 2.5 bp、"
+        "最低佣金 5 元、滑点 5 bp，计入印花税。",
     ),
     "forecast": (
-        "模型研究",
-        "滚动预测比简单排名好吗？",
-        "比较滚动岭回归和动量排名的预测能力。使用相同的股票池和评估期，展示五日 Rank IC。",
+        "择时检验",
+        "跌破均线时持现，能改善动量组合的回撤吗？",
+        "每周按 20 日复权收盘动量从高到低选 3 只股票等权持有。"
+        "用同一组基础权重做对照：在择时分支上，仅保留调仓日收盘价高于"
+        "自身 60 日均线的已选股票，腾出的仓位持现。两组用相同费用和次日开盘"
+        "撮合，比较扣费收益、最大回撤与交易成本。",
     ),
 }
 STATUS = {
@@ -175,7 +183,7 @@ def history_rows(entries: list[dict], maximum: int = 8) -> list:
                 className="record",
             )
         )
-    return rows or [html.P("这里会保留你的研究会话和运行结果。", className="muted")]
+    return rows or [html.P("暂无研究记录。", className="muted")]
 
 
 def market_tile(service: ResearchService, snap: dict | None) -> html.Aside:
@@ -184,7 +192,6 @@ def market_tile(service: ResearchService, snap: dict | None) -> html.Aside:
         return html.Aside(
             [
                 html.H3("股票行情"),
-                html.P("研究时可联网获取行情，也可先设置股票池。"),
                 dcc.Link("打开数据中心 →", href="/data"),
             ],
             className="market-tile",
@@ -247,19 +254,19 @@ def landing(service: ResearchService, query: dict[str, str]) -> list:
     """Present an obvious first action, genuine market context and recent work."""
     snaps = service.snapshots()
     selected = next(
-        (s for s in snaps if s["snapshot_id"] == query.get("snapshot")), snaps[0] if snaps else None
+        (s for s in snaps if s["snapshot_id"] == query.get("snapshot")), None
     )
     sessions = service.sessions()
     runs = [r for r in service.history() if r["status"] == "completed"]
     return [
         html.Div(
-            [html.H1("研究工作台"), html.P("提出一个关于股票的问题，和研究 Agent 一起检验。")],
+            html.H1("研究工作台"),
             className="heading",
         ),
         html.Div(
             [composer(snaps, {}, query), market_tile(service, selected)], className="launch-grid"
         ),
-        html.H2("从一个问题开始", className="section-title"),
+        html.H2("示例问题", className="section-title"),
         html.Div(
             [
                 dcc.Link(
@@ -643,7 +650,6 @@ def factors(service: ResearchService) -> html.Section:
             html.Div(
                 [html.H2("开源因子库"), html.Small("按行情版本保存")], className="section-row"
             ),
-            html.P("选择因子并获取数值快照，可用于后续因子检验、组合与回测。", className="muted"),
             html.Div(
                 [
                     views.field(
@@ -665,53 +671,4 @@ def factors(service: ResearchService) -> html.Section:
             html.Div(id="factor-vintages"),
         ],
         className="card feature-card",
-    )
-
-
-def factor_vintages(service: ResearchService, market_id: str | None) -> html.Div:
-    """List immutable factor observations under the selected market version."""
-    snapshots = service.factor_snapshots(market_id) if market_id else []
-    options = [
-        {
-            "label": f"{key} · {item['start']} 至 {item['end']} · {item['factor_snapshot_id'][-6:]}",
-            "value": f"{item['factor_snapshot_id']}|{key}|{market_id}",
-        }
-        for item in snapshots
-        for key in item["factor_keys"]
-    ]
-    if not options:
-        return html.Div("此行情版本尚无因子快照。", className="muted")
-    return html.Div(
-        [
-            dcc.Dropdown(
-                id="factor-preview-select",
-                options=options,
-                value=options[0]["value"],
-                clearable=False,
-            ),
-            html.Div(id="factor-preview"),
-        ]
-    )
-
-
-def factor_preview(service: ResearchService, selection: str) -> html.Div:
-    """Expose recent actual factor values and a scoped research composer link."""
-    vintage, key, market_id = selection.split("|", 2)
-    panel = service.factor_values(vintage, key)
-    latest = panel.dropna(how="all").tail(5)
-    return html.Div(
-        [
-            views.table(latest.rename_axis("日期").reset_index(), 5),
-            dcc.Link(
-                "使用该因子开始研究 →",
-                href=href(
-                    "/",
-                    snapshot=market_id,
-                    factor_key=key,
-                    factor_snapshot=vintage,
-                    prompt=f"使用因子快照 {vintage} 中的 {key}，检验五日 Rank IC 并与等权组合比较。",
-                ),
-                className="inspect-link",
-            ),
-        ]
     )

@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 
 
-WINDOW_FUNCTIONS = {"lag", "diff", "ret", "mean", "std", "ema", "zscore"}
+WINDOW_FUNCTIONS = {"lag", "diff", "ret", "mean", "std", "ema", "zscore", "ts_min", "ts_max", "ts_sum"}
 FUNCTION_ARITY = {
     **dict.fromkeys(WINDOW_FUNCTIONS, 2),
     "rank": 1,
@@ -39,23 +39,23 @@ def _literal(node: ast.expr) -> float:
     return node.value
 
 
-def _check(node: ast.expr) -> None:
+def _check(node: ast.expr, names: set[str]) -> None:
     """Validate the grammar recursively, including temporal and numeric constraints."""
-    if isinstance(node, ast.Name) and node.id in {"close", "volume"}:
+    if isinstance(node, ast.Name) and node.id in names:
         return
     if isinstance(node, ast.Constant):
         _literal(node)
         return
     if isinstance(node, ast.UnaryOp) and type(node.op) in (ast.UAdd, ast.USub):
-        _check(node.operand)
+        _check(node.operand, names)
         return
     if isinstance(node, ast.BinOp) and type(node.op) in OPERATORS:
-        _check(node.left)
-        _check(node.right)
+        _check(node.left, names)
+        _check(node.right, names)
         return
     if isinstance(node, ast.Compare) and len(node.ops) == 1 and type(node.ops[0]) in COMPARISONS:
-        _check(node.left)
-        _check(node.comparators[0])
+        _check(node.left, names)
+        _check(node.comparators[0], names)
         return
     if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
         raise ValueError("表达式仅支持已登记的时序、截面和算术运算。")
@@ -63,7 +63,7 @@ def _check(node: ast.expr) -> None:
     if FUNCTION_ARITY.get(name) != len(node.args) or node.keywords:
         raise ValueError(f"算子 {name!r} 未登记或参数数量不符。")
     for child in node.args:
-        _check(child)
+        _check(child, names)
     if name in WINDOW_FUNCTIONS or name == "corr":
         window = _literal(node.args[-1])
         minimum = 2 if name in {"std", "zscore", "corr"} else 1
@@ -82,7 +82,7 @@ def _parse(formula: str) -> ast.expr:
         raise ValueError("因子表达式语法有误。") from error
     if sum(1 for _ in ast.walk(expression)) > 160:
         raise ValueError("表达式过长，请拆成多个信号节点。")
-    _check(expression)
+    _check(expression, {"close", "volume"})
     if not any(
         isinstance(n, ast.Name) and n.id in {"close", "volume"} for n in ast.walk(expression)
     ):
@@ -105,7 +105,7 @@ def validate_formula(formula: str) -> None:
 @dataclass
 class _PanelEvaluator:
     prices: pd.DataFrame
-    volumes: pd.DataFrame | None
+    fields: dict[str, pd.DataFrame | float]
 
     def panel(self, value: float | pd.DataFrame) -> pd.DataFrame:
         if isinstance(value, pd.DataFrame):
@@ -116,11 +116,9 @@ class _PanelEvaluator:
         if isinstance(node, ast.Constant):
             return _literal(node)
         if isinstance(node, ast.Name):
-            if node.id == "close":
-                return self.prices
-            if self.volumes is None:
-                raise ValueError("此表达式需要实际成交量行情。")
-            return self.volumes
+            if node.id not in self.fields:
+                raise ValueError(f"此因子需要实际行情字段 {node.id}。")
+            return self.fields[node.id]
         if isinstance(node, ast.UnaryOp):
             result = self.visit(node.operand)
             return -result if isinstance(node.op, ast.USub) else result
@@ -164,6 +162,8 @@ class _PanelEvaluator:
             return rolling.corr(self.panel(args[1]), pairwise=False)
         if name == "mean":
             return rolling.mean()
+        if name in {"ts_min", "ts_max", "ts_sum"}:
+            return getattr(rolling, name[3:])()
         if name == "std":
             return rolling.std()
         return (frame - rolling.mean()).div(rolling.std().replace(0, np.nan))
@@ -191,7 +191,10 @@ def evaluate_formula(
         volumes = volume_data.pivot(index="date", columns="symbol", values="volume").reindex_like(
             prices
         )
-    evaluator = _PanelEvaluator(prices, volumes)
+    fields = {"close": prices}
+    if volumes is not None:
+        fields["volume"] = volumes
+    evaluator = _PanelEvaluator(prices, fields)
     with np.errstate(divide="ignore", invalid="ignore"):
         values = evaluator.panel(evaluator.visit(expression))
     return values.astype(float).replace([np.inf, -np.inf], np.nan).where(prices.notna())
