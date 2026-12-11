@@ -1,0 +1,5 @@
+baostock==0.9.3
+duckdb==1.5.5
+numpy==2.4.6
+pandas==3.0.5
+requests==2.34.2
