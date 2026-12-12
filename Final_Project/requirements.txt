@@ -3,3 +3,5 @@ duckdb==1.5.5
 numpy==2.4.6
 pandas==3.0.5
 requests==2.34.2
+dash==4.4.1
+plotly==7.0.0

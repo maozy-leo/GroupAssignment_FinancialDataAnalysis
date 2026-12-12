@@ -119,7 +119,7 @@ def market_caps(day: date) -> pd.DataFrame:
 def daily_tables(
     day: date,
     anchors: pd.DataFrame,
-) -> tuple[pd.DataFrame, pd.DataFrame]:
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Build matching prices and fundamentals using dated vendor observations.
 
     Args:
@@ -127,7 +127,7 @@ def daily_tables(
         anchors: Prior close and adjustment factor indexed by symbol.
 
     Returns:
-        Two frames with one row per listed stock and the destination column names.
+        Prices, fundamentals and symbol/name pairs for the listed stocks.
     """
     iso = day.isoformat()
     bars = equity_rows(bs.query_daily_history_k_AStock(date=iso)).rename(
@@ -178,7 +178,60 @@ def daily_tables(
     fundamentals.loc[~bars.tradable, list(VALUATIONS.values())] = np.nan
     fundamentals = fundamentals.join(caps)
     fundamentals["industry"] = industries.industry.replace("", None)
-    return prices.reset_index(), fundamentals.reset_index()
+    names = members["code_name"].rename("stock_name").reset_index()
+    return prices.reset_index(), fundamentals.reset_index(), names
+
+
+def save_stock_names(db: duckdb.DuckDBPyConnection, names: pd.DataFrame) -> None:
+    """Update the independent display-name directory, retaining delisted symbols.
+
+    Args:
+        db: Destination connection inside the caller's transaction.
+        names: DataFrame with a unique symbol and nonempty stock_name per row.
+
+    Returns:
+        None.
+    """
+    names = names[["symbol", "stock_name"]].copy()
+    names["stock_name"] = names.stock_name.str.strip()
+    if names.empty or names.isna().any().any() or names.stock_name.eq("").any():
+        raise ValueError("股票简称清单为空，或含缺失的代码、简称")
+    if names.symbol.duplicated().any():
+        raise ValueError("股票简称清单中有重复代码")
+
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS stock_names (
+            symbol VARCHAR PRIMARY KEY, stock_name VARCHAR NOT NULL
+        )
+    """)
+    db.register("incoming_names", names)
+    try:
+        db.execute("""
+            INSERT INTO stock_names SELECT symbol, stock_name FROM incoming_names
+            ON CONFLICT (symbol) DO UPDATE SET stock_name = excluded.stock_name
+        """)
+    finally:
+        db.unregister("incoming_names")
+
+
+def refresh_stock_names(db: duckdb.DuckDBPyConnection) -> None:
+    """Seed stock names for historical and currently listed securities from BaoStock.
+
+    Args:
+        db: Project connection. The caller has an active BaoStock session.
+
+    Returns:
+        None. The full directory is published atomically.
+    """
+    securities = equity_rows(bs.query_stock_basic())
+    names = securities.loc[securities.type.eq("1"), "code_name"].rename("stock_name")
+    db.begin()
+    try:
+        save_stock_names(db, names.reset_index())
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
 
 
 def publish_day(db: duckdb.DuckDBPyConnection, day: date) -> None:
@@ -196,9 +249,10 @@ def publish_day(db: duckdb.DuckDBPyConnection, day: date) -> None:
            FROM prices WHERE date < ? GROUP BY symbol""",
         [day],
     ).df().set_index("symbol")
-    prices, fundamentals = daily_tables(day, anchors)
+    prices, fundamentals, names = daily_tables(day, anchors)
     db.begin()
     try:
+        save_stock_names(db, names)
         for table, frame in (("prices", prices), ("fundamentals", fundamentals)):
             db.register("daily_rows", frame)
             db.execute(f"DELETE FROM {table} WHERE date = ?", [day])
@@ -210,12 +264,13 @@ def publish_day(db: duckdb.DuckDBPyConnection, day: date) -> None:
         raise
 
 
-def sync(database: Path, refresh_latest: bool = False) -> date:
+def sync(database: Path, refresh_latest: bool = False, names_only: bool = False) -> date:
     """Update the supplied historical database through the latest closed session.
 
     Args:
         database: Existing DuckDB containing prices and fundamentals.
         refresh_latest: Also re-fetch the last stored session.
+        names_only: Refresh the full stock-name directory without fetching quotes.
 
     Returns:
         Last published trading date. Earlier complete days survive a later source failure.
@@ -231,7 +286,10 @@ def sync(database: Path, refresh_latest: bool = False) -> date:
         if latest is None or latest != other or latest > cutoff:
             raise ValueError(f"两表最新日期或收盘截止日异常：{latest}, {other}, {cutoff}")
         start = latest if refresh_latest else latest + timedelta(days=1)
-        if start > cutoff:
+        has_names = db.execute(
+            "SELECT count(*) FROM information_schema.tables WHERE table_name = 'stock_names'"
+        ).fetchone()[0]
+        if start > cutoff and has_names and not names_only:
             return latest
 
         socket.setdefaulttimeout(90)
@@ -239,6 +297,10 @@ def sync(database: Path, refresh_latest: bool = False) -> date:
         if login.error_code != "0":
             raise RuntimeError(f"BaoStock 登录失败：{login.error_msg}")
         try:
+            if names_only or not has_names:
+                refresh_stock_names(db)
+            if names_only or start > cutoff:
+                return latest
             calendar = read_result(bs.query_trade_dates(str(start), str(cutoff)))
             expected = pd.date_range(start, cutoff).strftime("%Y-%m-%d").tolist()
             if sorted(calendar.calendar_date) != expected or not calendar.is_trading_day.isin(["0", "1"]).all():
@@ -254,10 +316,12 @@ def sync(database: Path, refresh_latest: bool = False) -> date:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--database", type=Path, default=DATABASE)
+    parser.add_argument("--names-only", action="store_true", help="仅更新完整股票简称清单")
     parser.add_argument(
         "--refresh-latest",
         action="store_true",
         help="重新获取最近一个已入库交易日",
     )
     options = parser.parse_args()
-    print(f"两表已同步至 {sync(options.database, options.refresh_latest)}")
+    last_day = sync(options.database, options.refresh_latest, options.names_only)
+    print("股票简称已更新" if options.names_only else f"两表已同步至 {last_day}")
