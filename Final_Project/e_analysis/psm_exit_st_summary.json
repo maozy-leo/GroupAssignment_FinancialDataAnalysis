@@ -1,0 +1,5503 @@
+{
+  "candidate_mode": "strict",
+  "strict_window": 20,
+  "candidate_selection_reason": "strict 窗口 [T,T+20] 仍 ST 的 6 特征完整候选 2023 个、覆盖 307 个事件（222 个事件>=3）；候选数量足以运行 1:3 匹配，故主 matched_exit_st 使用 strict 版本；event-day 特征完整候选 2179 个、覆盖 308 个事件，作为可行性与稳健性参考。",
+  "meta": {
+    "input_events_file": "events_exit.csv",
+    "event_type": "ST 摘帽（is_st: true -> false）",
+    "control_group_type": "仍 ST 对照（is_st=true）",
+    "database": "market.duckdb",
+    "input_events": 350,
+    "feature_timing": "T-1 及之前（严格不使用事件日 T 的价格/财务数据）",
+    "n_events_t_minus_1_untradable": 350,
+    "n_events_missing_any_pre_feature_all": 0,
+    "n_events_missing_event_day_mktcap": 0
+  },
+  "feature_definitions": {
+    "log_mktcap": "ln(最近一次非缺失 total_market_cap)，严格早于 T；T-1 停牌时通常等于上一交易日市值",
+    "pe_ttm": "最近一次非缺失 pe_ttm，严格早于 T（T-1 为停牌日且 pe_ttm 缺失，实际取最后可交易日，通常 <= T-2）",
+    "pb_mrq": "最近一次非缺失 pb_mrq，严格早于 T（同上）",
+    "ret_60": "前 60 个日频观测：adj_close[T-1]/adj_close[T-61]-1（含停牌日，停牌日收益记 0）",
+    "vol_60": "前 60 个日频观测的日简单收益率样本标准差 × sqrt(252)（含停牌日，年化）",
+    "turnover_20": "前 20 个日频观测的日均 amount/circulating_a_market_cap（停牌日 amount=0 记 0；circ 缺失日忽略；无有效日则缺失）"
+  },
+  "ps_model": {
+    "type": "conditional_logit_event_fixed_effects",
+    "description": "条件 Logit（事件层固定效应）；每个事件层 = 1 个 treated + 该事件全部候选对照；Newton-Raphson 求解",
+    "terms": [
+      "log_mktcap",
+      "pe_ttm",
+      "pb_mrq",
+      "ret_60",
+      "vol_60",
+      "turnover_20",
+      "ret_60_sq",
+      "vol_60_sq",
+      "turnover_20_sq"
+    ],
+    "winsorization": {
+      "lower_quantile": 0.01,
+      "upper_quantile": 0.99,
+      "bounds": {
+        "log_mktcap": [
+          20.21592,
+          24.102593
+        ],
+        "pe_ttm": [
+          -832.056373,
+          915.324988
+        ],
+        "pb_mrq": [
+          -53.736541,
+          232.456227
+        ],
+        "ret_60": [
+          -0.738812,
+          1.061838
+        ],
+        "vol_60": [
+          0.205654,
+          1.132286
+        ],
+        "turnover_20": [
+          0.001913,
+          0.09976
+        ]
+      }
+    },
+    "standardization": {
+      "mean": {
+        "log_mktcap": 21.736214,
+        "pe_ttm": 4.969001,
+        "pb_mrq": 10.644054,
+        "ret_60": -0.004855,
+        "vol_60": 0.506303,
+        "turnover_20": 0.022524
+      },
+      "std": {
+        "log_mktcap": 0.761536,
+        "pe_ttm": 174.947756,
+        "pb_mrq": 34.061216,
+        "ret_60": 0.334184,
+        "vol_60": 0.179143,
+        "turnover_20": 0.018933
+      }
+    },
+    "coefficients": {
+      "log_mktcap": 0.68947,
+      "pe_ttm": 0.064626,
+      "pb_mrq": -0.024373,
+      "ret_60": 2.414253,
+      "vol_60": -1.15792,
+      "turnover_20": 0.021313,
+      "ret_60_sq": -0.641584,
+      "vol_60_sq": -0.042437,
+      "turnover_20_sq": -0.515403
+    },
+    "std_errors": {
+      "log_mktcap": 0.086378,
+      "pe_ttm": 0.072432,
+      "pb_mrq": 0.069514,
+      "ret_60": 0.244604,
+      "vol_60": 0.181953,
+      "turnover_20": 0.19005,
+      "ret_60_sq": 0.096917,
+      "vol_60_sq": 0.123831,
+      "turnover_20_sq": 0.19034
+    },
+    "n_iter": 9,
+    "converged": true,
+    "n_estimation_rows": 2373,
+    "n_treated_rows": 350,
+    "n_control_rows": 2023,
+    "ps_logit_sd": 3.923984
+  },
+  "matching": {
+    "ratio": "1:3",
+    "k_neighbors": 3,
+    "exact": [
+      "event_date",
+      "industry"
+    ],
+    "caliper": {
+      "rule": "0.2 * SD(ps_logit)，SD 取合并估计样本（treated + 全部候选对照）",
+      "multiplier": 0.2,
+      "sd_ps_logit": 3.923984,
+      "value": 0.784797
+    },
+    "distance": "abs(ps_logit_treated - ps_logit_control)",
+    "with_replacement": "跨事件允许复用对照；同一事件内对照不重复",
+    "control_requirements": "同一事件日、同一行业、事件日 is_st=true、tradable=true、事件日前 >=250 个价格观测、6 个事件前特征完整、不是事件公司自身；且在 [T,T+20] 的 21 个日频观测内始终 is_st=true（strict 版本）",
+    "candidate_mode": "strict",
+    "partial_matches": "卡尺内不足 3 个对照时保留可得对照（1 或 2 个）"
+  },
+  "counts": {
+    "n_events_input": 350,
+    "n_events_dropped_missing_event_day_mktcap": 0,
+    "n_events_dropped_missing_pre_features": 0,
+    "n_events_dropped_missing_features": 0,
+    "n_events_eligible": 350,
+    "n_events_matched": 157,
+    "n_events_unmatched_total": 193,
+    "n_events_unmatched_after_feature_drops": 193,
+    "match_success_rate_eligible": 0.448571,
+    "match_success_rate_all_input": 0.448571,
+    "n_treated_rows": 157,
+    "n_control_rows": 300,
+    "n_matched_rows_total": 457,
+    "matching_ratio_controls_per_treated": 1.910828,
+    "k_distribution": {
+      "1": 71,
+      "2": 29,
+      "3": 57
+    },
+    "n_events_full_1_to_3": 57,
+    "n_events_partial": 100,
+    "n_events_with_lt3_candidate_controls": 128,
+    "lt3_candidate_event_ids": [
+      "EV0002",
+      "EV0005",
+      "EV0014",
+      "EV0017",
+      "EV0019",
+      "EV0020",
+      "EV0027",
+      "EV0030",
+      "EV0034",
+      "EV0042",
+      "EV0044",
+      "EV0045",
+      "EV0048",
+      "EV0049",
+      "EV0051",
+      "EV0052",
+      "EV0058",
+      "EV0063",
+      "EV0064",
+      "EV0068",
+      "EV0071",
+      "EV0075",
+      "EV0077",
+      "EV0080",
+      "EV0085",
+      "EV0087",
+      "EV0088",
+      "EV0091",
+      "EV0093",
+      "EV0095",
+      "EV0096",
+      "EV0099",
+      "EV0100",
+      "EV0102",
+      "EV0108",
+      "EV0112",
+      "EV0113",
+      "EV0114",
+      "EV0116",
+      "EV0119",
+      "EV0120",
+      "EV0123",
+      "EV0124",
+      "EV0128",
+      "EV0129",
+      "EV0131",
+      "EV0132",
+      "EV0133",
+      "EV0136",
+      "EV0137",
+      "EV0139",
+      "EV0140",
+      "EV0143",
+      "EV0146",
+      "EV0147",
+      "EV0151",
+      "EV0153",
+      "EV0157",
+      "EV0164",
+      "EV0165",
+      "EV0167",
+      "EV0168",
+      "EV0171",
+      "EV0172",
+      "EV0174",
+      "EV0177",
+      "EV0180",
+      "EV0183",
+      "EV0184",
+      "EV0186",
+      "EV0187",
+      "EV0190",
+      "EV0191",
+      "EV0193",
+      "EV0194",
+      "EV0196",
+      "EV0197",
+      "EV0198",
+      "EV0204",
+      "EV0205",
+      "EV0207",
+      "EV0211",
+      "EV0214",
+      "EV0215",
+      "EV0217",
+      "EV0219",
+      "EV0221",
+      "EV0222",
+      "EV0223",
+      "EV0224",
+      "EV0227",
+      "EV0228",
+      "EV0229",
+      "EV0231",
+      "EV0232",
+      "EV0233",
+      "EV0235",
+      "EV0237",
+      "EV0238",
+      "EV0244",
+      "EV0249",
+      "EV0253",
+      "EV0257",
+      "EV0259",
+      "EV0269",
+      "EV0271",
+      "EV0272",
+      "EV0274",
+      "EV0279",
+      "EV0281",
+      "EV0282",
+      "EV0283",
+      "EV0284",
+      "EV0293",
+      "EV0294",
+      "EV0305",
+      "EV0310",
+      "EV0313",
+      "EV0316",
+      "EV0321",
+      "EV0322",
+      "EV0327",
+      "EV0328",
+      "EV0332",
+      "EV0333",
+      "EV0337",
+      "EV0342",
+      "EV0349"
+    ],
+    "n_candidate_control_rows_eligible_before_feature_drop": 2058,
+    "n_candidate_control_rows_dropped_missing_features": 35,
+    "n_candidate_control_rows_used": 2023
+  },
+  "unmatched_by_reason": {
+    "no_control_within_caliper": 150,
+    "no_eligible_control_candidates": 43,
+    "missing_event_day_total_market_cap": 0,
+    "missing_pre_event_features": 0
+  },
+  "balance": {
+    "threshold_abs_smd": 0.1,
+    "smd_formula": "(mean_treated - mean_control) / sqrt((var_treated + var_control)/2)，未加权，样本方差",
+    "before": {
+      "n_treated": 350,
+      "n_control": 2023
+    },
+    "after": {
+      "n_treated": 157,
+      "n_control": 300
+    },
+    "max_abs_smd_before": 0.779761,
+    "max_abs_smd_after": 0.133593,
+    "max_abs_smd_before_winsor": 0.812159,
+    "max_abs_smd_after_winsor": 0.136655,
+    "all_abs_smd_after_lt_0.1": false,
+    "all_abs_smd_after_winsor_lt_0.1": false,
+    "by_variable": {
+      "log_mktcap": {
+        "smd_before": 0.779761,
+        "smd_after": 0.133593,
+        "smd_after_winsor": 0.136655
+      },
+      "pe_ttm": {
+        "smd_before": -0.01053,
+        "smd_after": 0.066181,
+        "smd_after_winsor": 0.089109
+      },
+      "pb_mrq": {
+        "smd_before": 0.03198,
+        "smd_after": 0.06015,
+        "smd_after_winsor": 0.014548
+      },
+      "ret_60": {
+        "smd_before": 0.737816,
+        "smd_after": 0.085038,
+        "smd_after_winsor": 0.113979
+      },
+      "vol_60": {
+        "smd_before": -0.71153,
+        "smd_after": 0.061056,
+        "smd_after_winsor": 0.069045
+      },
+      "turnover_20": {
+        "smd_before": -0.554312,
+        "smd_after": 0.011881,
+        "smd_after_winsor": 0.012475
+      }
+    }
+  },
+  "still_st_control_feasibility": {
+    "definitions": {
+      "event_day_still_st": "同事件日、同行业、事件日 is_st=true、tradable=true、事件日前 >=250 个价格观测（rn-1>=250）、不是事件公司自身。",
+      "strict_window_still_st": "在 event_day_still_st 基础上，要求 [T, T+20] 的 21 个日频观测都存在且全部 is_st=true（窗口内不摘帽）。",
+      "features_complete": "上述候选并满足 6 个事件前特征（log_mktcap、pe_ttm、pb_mrq、ret_60、vol_60、turnover_20）均非空；这是 PSM 实际使用的候选集。"
+    },
+    "event_day_still_st": {
+      "n_events": 350,
+      "all_candidates": {
+        "n_candidates_total": 2215,
+        "n_events_zero": 42,
+        "n_events_positive": 308,
+        "n_events_ge3": 227,
+        "distribution": {
+          "0": 42,
+          "1": 44,
+          "2": 37,
+          "3": 25,
+          "4": 15,
+          "5": 25,
+          "6": 20,
+          "7": 17,
+          "8": 18,
+          "9": 14,
+          "10": 16,
+          "11": 13,
+          "12": 11,
+          "13": 7,
+          "14": 6,
+          "15": 7,
+          "16": 6,
+          "17": 6,
+          "18": 5,
+          "19": 4,
+          "20": 4,
+          "21": 7,
+          "22": 1
+        }
+      },
+      "features_complete_candidates": {
+        "n_candidates_total": 2179,
+        "n_events_zero": 42,
+        "n_events_positive": 308,
+        "n_events_ge3": 227,
+        "mean": 6.225714,
+        "median": 5.0,
+        "min": 0,
+        "max": 22,
+        "distribution": {
+          "0": 42,
+          "1": 46,
+          "2": 35,
+          "3": 25,
+          "4": 17,
+          "5": 23,
+          "6": 24,
+          "7": 16,
+          "8": 19,
+          "9": 13,
+          "10": 18,
+          "11": 11,
+          "12": 12,
+          "13": 5,
+          "14": 5,
+          "15": 7,
+          "16": 6,
+          "17": 6,
+          "18": 4,
+          "19": 4,
+          "20": 4,
+          "21": 7,
+          "22": 1
+        },
+        "zero_candidate_event_ids": [
+          "EV0017",
+          "EV0027",
+          "EV0034",
+          "EV0052",
+          "EV0064",
+          "EV0075",
+          "EV0085",
+          "EV0087",
+          "EV0095",
+          "EV0096",
+          "EV0099",
+          "EV0100",
+          "EV0102",
+          "EV0132",
+          "EV0136",
+          "EV0137",
+          "EV0139",
+          "EV0143",
+          "EV0164",
+          "EV0165",
+          "EV0177",
+          "EV0186",
+          "EV0187",
+          "EV0191",
+          "EV0194",
+          "EV0197",
+          "EV0198",
+          "EV0204",
+          "EV0207",
+          "EV0221",
+          "EV0232",
+          "EV0235",
+          "EV0249",
+          "EV0253",
+          "EV0259",
+          "EV0269",
+          "EV0271",
+          "EV0281",
+          "EV0313",
+          "EV0327",
+          "EV0337",
+          "EV0349"
+        ]
+      },
+      "per_event": [
+        {
+          "event_id": "EV0001",
+          "event_date": "2021-03-01",
+          "industry": "C38电气机械和器材制造业",
+          "n_candidates_all": 14,
+          "n_candidates_features_complete": 12
+        },
+        {
+          "event_id": "EV0002",
+          "event_date": "2021-03-15",
+          "industry": "S91综合",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0003",
+          "event_date": "2021-03-16",
+          "industry": "C32有色金属冶炼和压延加工业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0004",
+          "event_date": "2021-03-22",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 16,
+          "n_candidates_features_complete": 15
+        },
+        {
+          "event_id": "EV0005",
+          "event_date": "2021-03-22",
+          "industry": "C29橡胶和塑料制品业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0006",
+          "event_date": "2021-03-23",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 17,
+          "n_candidates_features_complete": 17
+        },
+        {
+          "event_id": "EV0007",
+          "event_date": "2021-03-23",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 4
+        },
+        {
+          "event_id": "EV0008",
+          "event_date": "2021-04-01",
+          "industry": "C34通用设备制造业",
+          "n_candidates_all": 9,
+          "n_candidates_features_complete": 9
+        },
+        {
+          "event_id": "EV0009",
+          "event_date": "2021-04-02",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 15,
+          "n_candidates_features_complete": 14
+        },
+        {
+          "event_id": "EV0010",
+          "event_date": "2021-04-02",
+          "industry": "C35专用设备制造业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0011",
+          "event_date": "2021-04-06",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 15,
+          "n_candidates_features_complete": 15
+        },
+        {
+          "event_id": "EV0012",
+          "event_date": "2021-04-06",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 15,
+          "n_candidates_features_complete": 15
+        },
+        {
+          "event_id": "EV0013",
+          "event_date": "2021-04-09",
+          "industry": "C15酒、饮料和精制茶制造业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0014",
+          "event_date": "2021-04-12",
+          "industry": "S91综合",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0015",
+          "event_date": "2021-04-13",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 14,
+          "n_candidates_features_complete": 13
+        },
+        {
+          "event_id": "EV0016",
+          "event_date": "2021-04-14",
+          "industry": "C38电气机械和器材制造业",
+          "n_candidates_all": 13,
+          "n_candidates_features_complete": 11
+        },
+        {
+          "event_id": "EV0017",
+          "event_date": "2021-04-14",
+          "industry": "H62餐饮业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0018",
+          "event_date": "2021-04-15",
+          "industry": "C35专用设备制造业",
+          "n_candidates_all": 4,
+          "n_candidates_features_complete": 4
+        },
+        {
+          "event_id": "EV0019",
+          "event_date": "2021-04-16",
+          "industry": "D44电力、热力生产和供应业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0020",
+          "event_date": "2021-04-16",
+          "industry": "C31黑色金属冶炼和压延加工业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0021",
+          "event_date": "2021-04-16",
+          "industry": "C38电气机械和器材制造业",
+          "n_candidates_all": 12,
+          "n_candidates_features_complete": 10
+        },
+        {
+          "event_id": "EV0022",
+          "event_date": "2021-04-19",
+          "industry": "C32有色金属冶炼和压延加工业",
+          "n_candidates_all": 4,
+          "n_candidates_features_complete": 4
+        },
+        {
+          "event_id": "EV0023",
+          "event_date": "2021-04-19",
+          "industry": "C36汽车制造业",
+          "n_candidates_all": 6,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0024",
+          "event_date": "2021-04-19",
+          "industry": "C35专用设备制造业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0025",
+          "event_date": "2021-04-20",
+          "industry": "C38电气机械和器材制造业",
+          "n_candidates_all": 11,
+          "n_candidates_features_complete": 9
+        },
+        {
+          "event_id": "EV0026",
+          "event_date": "2021-04-26",
+          "industry": "C36汽车制造业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0027",
+          "event_date": "2021-04-28",
+          "industry": "M75科技推广和应用服务业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0028",
+          "event_date": "2021-04-28",
+          "industry": "F52零售业",
+          "n_candidates_all": 7,
+          "n_candidates_features_complete": 7
+        },
+        {
+          "event_id": "EV0029",
+          "event_date": "2021-04-28",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 13,
+          "n_candidates_features_complete": 12
+        },
+        {
+          "event_id": "EV0030",
+          "event_date": "2021-04-30",
+          "industry": "D44电力、热力生产和供应业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0031",
+          "event_date": "2021-05-07",
+          "industry": "I64互联网和相关服务",
+          "n_candidates_all": 14,
+          "n_candidates_features_complete": 14
+        },
+        {
+          "event_id": "EV0032",
+          "event_date": "2021-05-10",
+          "industry": "C34通用设备制造业",
+          "n_candidates_all": 8,
+          "n_candidates_features_complete": 8
+        },
+        {
+          "event_id": "EV0033",
+          "event_date": "2021-05-10",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 12,
+          "n_candidates_features_complete": 12
+        },
+        {
+          "event_id": "EV0034",
+          "event_date": "2021-05-10",
+          "industry": "G58多式联运和运输代理业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0035",
+          "event_date": "2021-05-10",
+          "industry": "K70房地产业",
+          "n_candidates_all": 12,
+          "n_candidates_features_complete": 12
+        },
+        {
+          "event_id": "EV0036",
+          "event_date": "2021-05-10",
+          "industry": "C34通用设备制造业",
+          "n_candidates_all": 8,
+          "n_candidates_features_complete": 8
+        },
+        {
+          "event_id": "EV0037",
+          "event_date": "2021-05-11",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 12,
+          "n_candidates_features_complete": 12
+        },
+        {
+          "event_id": "EV0038",
+          "event_date": "2021-05-11",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 12,
+          "n_candidates_features_complete": 12
+        },
+        {
+          "event_id": "EV0039",
+          "event_date": "2021-05-12",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 18,
+          "n_candidates_features_complete": 18
+        },
+        {
+          "event_id": "EV0040",
+          "event_date": "2021-05-12",
+          "industry": "C27医药制造业",
+          "n_candidates_all": 8,
+          "n_candidates_features_complete": 8
+        },
+        {
+          "event_id": "EV0041",
+          "event_date": "2021-05-13",
+          "industry": "C38电气机械和器材制造业",
+          "n_candidates_all": 11,
+          "n_candidates_features_complete": 11
+        },
+        {
+          "event_id": "EV0042",
+          "event_date": "2021-05-13",
+          "industry": "C21家具制造业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0043",
+          "event_date": "2021-05-17",
+          "industry": "C34通用设备制造业",
+          "n_candidates_all": 7,
+          "n_candidates_features_complete": 7
+        },
+        {
+          "event_id": "EV0044",
+          "event_date": "2021-05-17",
+          "industry": "C33金属制品业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0045",
+          "event_date": "2021-05-17",
+          "industry": "G54道路运输业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0046",
+          "event_date": "2021-05-17",
+          "industry": "C27医药制造业",
+          "n_candidates_all": 6,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0047",
+          "event_date": "2021-05-19",
+          "industry": "F52零售业",
+          "n_candidates_all": 6,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0048",
+          "event_date": "2021-05-19",
+          "industry": "A01农业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0049",
+          "event_date": "2021-05-19",
+          "industry": "C30非金属矿物制品业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0050",
+          "event_date": "2021-05-19",
+          "industry": "C15酒、饮料和精制茶制造业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0051",
+          "event_date": "2021-05-19",
+          "industry": "D44电力、热力生产和供应业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0052",
+          "event_date": "2021-05-19",
+          "industry": "C23印刷和记录媒介复制业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0053",
+          "event_date": "2021-05-19",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 16,
+          "n_candidates_features_complete": 16
+        },
+        {
+          "event_id": "EV0054",
+          "event_date": "2021-05-20",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 16,
+          "n_candidates_features_complete": 16
+        },
+        {
+          "event_id": "EV0055",
+          "event_date": "2021-05-20",
+          "industry": "F52零售业",
+          "n_candidates_all": 6,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0056",
+          "event_date": "2021-05-25",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 7,
+          "n_candidates_features_complete": 7
+        },
+        {
+          "event_id": "EV0057",
+          "event_date": "2021-05-25",
+          "industry": "I64互联网和相关服务",
+          "n_candidates_all": 13,
+          "n_candidates_features_complete": 13
+        },
+        {
+          "event_id": "EV0058",
+          "event_date": "2021-05-25",
+          "industry": "R87广播、电视、电影和录音制作业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0059",
+          "event_date": "2021-05-26",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 15,
+          "n_candidates_features_complete": 15
+        },
+        {
+          "event_id": "EV0060",
+          "event_date": "2021-05-26",
+          "industry": "C32有色金属冶炼和压延加工业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0061",
+          "event_date": "2021-05-26",
+          "industry": "F52零售业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0062",
+          "event_date": "2021-05-27",
+          "industry": "C36汽车制造业",
+          "n_candidates_all": 4,
+          "n_candidates_features_complete": 4
+        },
+        {
+          "event_id": "EV0063",
+          "event_date": "2021-05-31",
+          "industry": "C40仪器仪表制造业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0064",
+          "event_date": "2021-06-01",
+          "industry": "C25石油、煤炭及其他燃料加工业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0065",
+          "event_date": "2021-06-03",
+          "industry": "K70房地产业",
+          "n_candidates_all": 11,
+          "n_candidates_features_complete": 11
+        },
+        {
+          "event_id": "EV0066",
+          "event_date": "2021-06-04",
+          "industry": "I64互联网和相关服务",
+          "n_candidates_all": 12,
+          "n_candidates_features_complete": 12
+        },
+        {
+          "event_id": "EV0067",
+          "event_date": "2021-06-04",
+          "industry": "C36汽车制造业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0068",
+          "event_date": "2021-06-08",
+          "industry": "C17纺织业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0069",
+          "event_date": "2021-06-09",
+          "industry": "C34通用设备制造业",
+          "n_candidates_all": 6,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0070",
+          "event_date": "2021-06-11",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 14,
+          "n_candidates_features_complete": 14
+        },
+        {
+          "event_id": "EV0071",
+          "event_date": "2021-06-11",
+          "industry": "R87广播、电视、电影和录音制作业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0072",
+          "event_date": "2021-06-17",
+          "industry": "C34通用设备制造业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0073",
+          "event_date": "2021-06-17",
+          "industry": "K70房地产业",
+          "n_candidates_all": 10,
+          "n_candidates_features_complete": 10
+        },
+        {
+          "event_id": "EV0074",
+          "event_date": "2021-06-21",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 13,
+          "n_candidates_features_complete": 13
+        },
+        {
+          "event_id": "EV0075",
+          "event_date": "2021-06-22",
+          "industry": "C37铁路、船舶、航空航天和其他运输设备制造业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0076",
+          "event_date": "2021-06-22",
+          "industry": "E50建筑装饰、装修和其他建筑业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0077",
+          "event_date": "2021-06-28",
+          "industry": "C32有色金属冶炼和压延加工业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0078",
+          "event_date": "2021-07-15",
+          "industry": "C34通用设备制造业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0079",
+          "event_date": "2021-07-16",
+          "industry": "C38电气机械和器材制造业",
+          "n_candidates_all": 10,
+          "n_candidates_features_complete": 10
+        },
+        {
+          "event_id": "EV0080",
+          "event_date": "2021-07-28",
+          "industry": "C14食品制造业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0081",
+          "event_date": "2021-08-04",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 12,
+          "n_candidates_features_complete": 12
+        },
+        {
+          "event_id": "EV0082",
+          "event_date": "2021-08-10",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 12,
+          "n_candidates_features_complete": 12
+        },
+        {
+          "event_id": "EV0083",
+          "event_date": "2021-08-10",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 7,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0084",
+          "event_date": "2021-08-10",
+          "industry": "C15酒、饮料和精制茶制造业",
+          "n_candidates_all": 4,
+          "n_candidates_features_complete": 4
+        },
+        {
+          "event_id": "EV0085",
+          "event_date": "2021-09-23",
+          "industry": "C21家具制造业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0086",
+          "event_date": "2021-12-02",
+          "industry": "L72商务服务业",
+          "n_candidates_all": 8,
+          "n_candidates_features_complete": 8
+        },
+        {
+          "event_id": "EV0087",
+          "event_date": "2021-12-17",
+          "industry": "B11开采专业及辅助性活动",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0088",
+          "event_date": "2021-12-20",
+          "industry": "C14食品制造业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0089",
+          "event_date": "2022-03-28",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 11,
+          "n_candidates_features_complete": 11
+        },
+        {
+          "event_id": "EV0090",
+          "event_date": "2022-03-28",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 7,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0091",
+          "event_date": "2022-04-11",
+          "industry": "C40仪器仪表制造业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0092",
+          "event_date": "2022-04-12",
+          "industry": "L72商务服务业",
+          "n_candidates_all": 7,
+          "n_candidates_features_complete": 7
+        },
+        {
+          "event_id": "EV0093",
+          "event_date": "2022-04-12",
+          "industry": "C15酒、饮料和精制茶制造业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0094",
+          "event_date": "2022-04-18",
+          "industry": "Q84卫生",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0095",
+          "event_date": "2022-04-18",
+          "industry": "B06煤炭开采和洗选业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0096",
+          "event_date": "2022-04-19",
+          "industry": "C22造纸和纸制品业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0097",
+          "event_date": "2022-04-21",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 13,
+          "n_candidates_features_complete": 10
+        },
+        {
+          "event_id": "EV0098",
+          "event_date": "2022-04-27",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 11,
+          "n_candidates_features_complete": 8
+        },
+        {
+          "event_id": "EV0099",
+          "event_date": "2022-05-05",
+          "industry": "M73研究和试验发展",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0100",
+          "event_date": "2022-05-06",
+          "industry": "C31黑色金属冶炼和压延加工业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0101",
+          "event_date": "2022-05-10",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 10,
+          "n_candidates_features_complete": 10
+        },
+        {
+          "event_id": "EV0102",
+          "event_date": "2022-05-10",
+          "industry": "A01农业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0103",
+          "event_date": "2022-05-10",
+          "industry": "C35专用设备制造业",
+          "n_candidates_all": 11,
+          "n_candidates_features_complete": 11
+        },
+        {
+          "event_id": "EV0104",
+          "event_date": "2022-05-11",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 9,
+          "n_candidates_features_complete": 9
+        },
+        {
+          "event_id": "EV0105",
+          "event_date": "2022-05-11",
+          "industry": "K70房地产业",
+          "n_candidates_all": 6,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0106",
+          "event_date": "2022-05-12",
+          "industry": "C15酒、饮料和精制茶制造业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0107",
+          "event_date": "2022-05-13",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 9,
+          "n_candidates_features_complete": 9
+        },
+        {
+          "event_id": "EV0108",
+          "event_date": "2022-05-16",
+          "industry": "S91综合",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0109",
+          "event_date": "2022-05-18",
+          "industry": "C35专用设备制造业",
+          "n_candidates_all": 10,
+          "n_candidates_features_complete": 10
+        },
+        {
+          "event_id": "EV0110",
+          "event_date": "2022-05-20",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 12,
+          "n_candidates_features_complete": 12
+        },
+        {
+          "event_id": "EV0111",
+          "event_date": "2022-05-20",
+          "industry": "L72商务服务业",
+          "n_candidates_all": 8,
+          "n_candidates_features_complete": 8
+        },
+        {
+          "event_id": "EV0112",
+          "event_date": "2022-05-20",
+          "industry": "N78公共设施管理业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0113",
+          "event_date": "2022-05-20",
+          "industry": "C32有色金属冶炼和压延加工业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0114",
+          "event_date": "2022-05-23",
+          "industry": "C40仪器仪表制造业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0115",
+          "event_date": "2022-05-23",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 8,
+          "n_candidates_features_complete": 8
+        },
+        {
+          "event_id": "EV0116",
+          "event_date": "2022-05-25",
+          "industry": "C18纺织服装、服饰业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0117",
+          "event_date": "2022-05-26",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0118",
+          "event_date": "2022-05-26",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0119",
+          "event_date": "2022-05-26",
+          "industry": "B09有色金属矿采选业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0120",
+          "event_date": "2022-05-27",
+          "industry": "N78公共设施管理业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0121",
+          "event_date": "2022-05-27",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0122",
+          "event_date": "2022-05-31",
+          "industry": "L72商务服务业",
+          "n_candidates_all": 7,
+          "n_candidates_features_complete": 7
+        },
+        {
+          "event_id": "EV0123",
+          "event_date": "2022-06-02",
+          "industry": "E50建筑装饰、装修和其他建筑业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0124",
+          "event_date": "2022-06-06",
+          "industry": "C24文教、工美、体育和娱乐用品制造业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0125",
+          "event_date": "2022-06-10",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 11,
+          "n_candidates_features_complete": 11
+        },
+        {
+          "event_id": "EV0126",
+          "event_date": "2022-06-15",
+          "industry": "K70房地产业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0127",
+          "event_date": "2022-06-23",
+          "industry": "L72商务服务业",
+          "n_candidates_all": 6,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0128",
+          "event_date": "2022-06-24",
+          "industry": "R87广播、电视、电影和录音制作业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0129",
+          "event_date": "2022-06-27",
+          "industry": "C28化学纤维制造业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0130",
+          "event_date": "2022-07-01",
+          "industry": "K70房地产业",
+          "n_candidates_all": 4,
+          "n_candidates_features_complete": 4
+        },
+        {
+          "event_id": "EV0131",
+          "event_date": "2022-07-01",
+          "industry": "Q84卫生",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0132",
+          "event_date": "2022-07-01",
+          "industry": "C32有色金属冶炼和压延加工业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0133",
+          "event_date": "2022-07-04",
+          "industry": "Q84卫生",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0134",
+          "event_date": "2022-07-05",
+          "industry": "F52零售业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0135",
+          "event_date": "2022-08-16",
+          "industry": "F51批发业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0136",
+          "event_date": "2022-08-16",
+          "industry": "C13农副食品加工业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0137",
+          "event_date": "2022-08-18",
+          "industry": "C42废弃资源综合利用业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0138",
+          "event_date": "2022-08-22",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 11,
+          "n_candidates_features_complete": 10
+        },
+        {
+          "event_id": "EV0139",
+          "event_date": "2022-08-24",
+          "industry": "C33金属制品业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0140",
+          "event_date": "2022-09-15",
+          "industry": "S91综合",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0141",
+          "event_date": "2022-09-23",
+          "industry": "C38电气机械和器材制造业",
+          "n_candidates_all": 10,
+          "n_candidates_features_complete": 10
+        },
+        {
+          "event_id": "EV0142",
+          "event_date": "2022-09-30",
+          "industry": "F52零售业",
+          "n_candidates_all": 4,
+          "n_candidates_features_complete": 4
+        },
+        {
+          "event_id": "EV0143",
+          "event_date": "2022-09-30",
+          "industry": "G56航空运输业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0144",
+          "event_date": "2022-10-10",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 11,
+          "n_candidates_features_complete": 11
+        },
+        {
+          "event_id": "EV0145",
+          "event_date": "2022-10-14",
+          "industry": "K70房地产业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0146",
+          "event_date": "2022-11-03",
+          "industry": "C36汽车制造业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0147",
+          "event_date": "2022-11-09",
+          "industry": "C36汽车制造业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0148",
+          "event_date": "2022-11-17",
+          "industry": "I64互联网和相关服务",
+          "n_candidates_all": 6,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0149",
+          "event_date": "2022-11-24",
+          "industry": "F51批发业",
+          "n_candidates_all": 4,
+          "n_candidates_features_complete": 4
+        },
+        {
+          "event_id": "EV0150",
+          "event_date": "2022-12-12",
+          "industry": "L72商务服务业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0151",
+          "event_date": "2023-02-28",
+          "industry": "C34通用设备制造业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0152",
+          "event_date": "2023-03-21",
+          "industry": "C38电气机械和器材制造业",
+          "n_candidates_all": 9,
+          "n_candidates_features_complete": 8
+        },
+        {
+          "event_id": "EV0153",
+          "event_date": "2023-04-03",
+          "industry": "D44电力、热力生产和供应业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0154",
+          "event_date": "2023-04-03",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 10,
+          "n_candidates_features_complete": 9
+        },
+        {
+          "event_id": "EV0155",
+          "event_date": "2023-04-04",
+          "industry": "C27医药制造业",
+          "n_candidates_all": 8,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0156",
+          "event_date": "2023-04-13",
+          "industry": "C38电气机械和器材制造业",
+          "n_candidates_all": 8,
+          "n_candidates_features_complete": 7
+        },
+        {
+          "event_id": "EV0157",
+          "event_date": "2023-04-17",
+          "industry": "C13农副食品加工业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0158",
+          "event_date": "2023-04-17",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 9,
+          "n_candidates_features_complete": 8
+        },
+        {
+          "event_id": "EV0159",
+          "event_date": "2023-04-20",
+          "industry": "C35专用设备制造业",
+          "n_candidates_all": 9,
+          "n_candidates_features_complete": 7
+        },
+        {
+          "event_id": "EV0160",
+          "event_date": "2023-05-08",
+          "industry": "C35专用设备制造业",
+          "n_candidates_all": 7,
+          "n_candidates_features_complete": 7
+        },
+        {
+          "event_id": "EV0161",
+          "event_date": "2023-05-10",
+          "industry": "I64互联网和相关服务",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0162",
+          "event_date": "2023-05-10",
+          "industry": "K70房地产业",
+          "n_candidates_all": 13,
+          "n_candidates_features_complete": 13
+        },
+        {
+          "event_id": "EV0163",
+          "event_date": "2023-05-11",
+          "industry": "C27医药制造业",
+          "n_candidates_all": 7,
+          "n_candidates_features_complete": 7
+        },
+        {
+          "event_id": "EV0164",
+          "event_date": "2023-05-12",
+          "industry": "C28化学纤维制造业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0165",
+          "event_date": "2023-05-17",
+          "industry": "C29橡胶和塑料制品业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0166",
+          "event_date": "2023-05-19",
+          "industry": "C35专用设备制造业",
+          "n_candidates_all": 6,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0167",
+          "event_date": "2023-05-23",
+          "industry": "C34通用设备制造业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0168",
+          "event_date": "2023-05-30",
+          "industry": "A04渔业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0169",
+          "event_date": "2023-05-31",
+          "industry": "C38电气机械和器材制造业",
+          "n_candidates_all": 6,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0170",
+          "event_date": "2023-06-01",
+          "industry": "F51批发业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0171",
+          "event_date": "2023-06-02",
+          "industry": "N78公共设施管理业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0172",
+          "event_date": "2023-06-07",
+          "industry": "A03畜牧业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0173",
+          "event_date": "2023-06-12",
+          "industry": "C35专用设备制造业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0174",
+          "event_date": "2023-06-13",
+          "industry": "D44电力、热力生产和供应业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0175",
+          "event_date": "2023-06-14",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 13,
+          "n_candidates_features_complete": 13
+        },
+        {
+          "event_id": "EV0176",
+          "event_date": "2023-06-15",
+          "industry": "C35专用设备制造业",
+          "n_candidates_all": 4,
+          "n_candidates_features_complete": 4
+        },
+        {
+          "event_id": "EV0177",
+          "event_date": "2023-06-19",
+          "industry": "C40仪器仪表制造业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0178",
+          "event_date": "2023-06-21",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 4,
+          "n_candidates_features_complete": 4
+        },
+        {
+          "event_id": "EV0179",
+          "event_date": "2023-06-28",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 8,
+          "n_candidates_features_complete": 8
+        },
+        {
+          "event_id": "EV0180",
+          "event_date": "2023-06-28",
+          "industry": "S91综合",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0181",
+          "event_date": "2023-07-17",
+          "industry": "C35专用设备制造业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0182",
+          "event_date": "2023-07-24",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0183",
+          "event_date": "2023-07-28",
+          "industry": "C37铁路、船舶、航空航天和其他运输设备制造业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0184",
+          "event_date": "2023-08-18",
+          "industry": "C15酒、饮料和精制茶制造业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0185",
+          "event_date": "2023-09-05",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 10,
+          "n_candidates_features_complete": 10
+        },
+        {
+          "event_id": "EV0186",
+          "event_date": "2023-09-05",
+          "industry": "P83教育",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0187",
+          "event_date": "2023-10-19",
+          "industry": "C42废弃资源综合利用业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0188",
+          "event_date": "2023-11-03",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 9,
+          "n_candidates_features_complete": 9
+        },
+        {
+          "event_id": "EV0189",
+          "event_date": "2023-11-07",
+          "industry": "C38电气机械和器材制造业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0190",
+          "event_date": "2023-11-07",
+          "industry": "J69其他金融业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0191",
+          "event_date": "2024-05-16",
+          "industry": "C37铁路、船舶、航空航天和其他运输设备制造业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0192",
+          "event_date": "2024-05-21",
+          "industry": "K70房地产业",
+          "n_candidates_all": 4,
+          "n_candidates_features_complete": 4
+        },
+        {
+          "event_id": "EV0193",
+          "event_date": "2024-05-29",
+          "industry": "D44电力、热力生产和供应业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0194",
+          "event_date": "2024-05-30",
+          "industry": "N78公共设施管理业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0195",
+          "event_date": "2024-05-31",
+          "industry": "F52零售业",
+          "n_candidates_all": 7,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0196",
+          "event_date": "2024-06-03",
+          "industry": "C35专用设备制造业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0197",
+          "event_date": "2024-06-05",
+          "industry": "C20木材加工和木、竹、藤、棕、草制品业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0198",
+          "event_date": "2024-06-05",
+          "industry": "D44电力、热力生产和供应业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0199",
+          "event_date": "2024-06-11",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 10,
+          "n_candidates_features_complete": 10
+        },
+        {
+          "event_id": "EV0200",
+          "event_date": "2024-06-11",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 10,
+          "n_candidates_features_complete": 10
+        },
+        {
+          "event_id": "EV0201",
+          "event_date": "2024-06-11",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 14,
+          "n_candidates_features_complete": 14
+        },
+        {
+          "event_id": "EV0202",
+          "event_date": "2024-06-11",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 10,
+          "n_candidates_features_complete": 10
+        },
+        {
+          "event_id": "EV0203",
+          "event_date": "2024-06-12",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 9,
+          "n_candidates_features_complete": 9
+        },
+        {
+          "event_id": "EV0204",
+          "event_date": "2024-06-12",
+          "industry": "A04渔业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0205",
+          "event_date": "2024-06-12",
+          "industry": "A03畜牧业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0206",
+          "event_date": "2024-06-12",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 14,
+          "n_candidates_features_complete": 14
+        },
+        {
+          "event_id": "EV0207",
+          "event_date": "2024-06-13",
+          "industry": "G54道路运输业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0208",
+          "event_date": "2024-06-13",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 9,
+          "n_candidates_features_complete": 9
+        },
+        {
+          "event_id": "EV0209",
+          "event_date": "2024-06-14",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 8,
+          "n_candidates_features_complete": 8
+        },
+        {
+          "event_id": "EV0210",
+          "event_date": "2024-06-18",
+          "industry": "E50建筑装饰、装修和其他建筑业",
+          "n_candidates_all": 7,
+          "n_candidates_features_complete": 7
+        },
+        {
+          "event_id": "EV0211",
+          "event_date": "2024-06-21",
+          "industry": "C14食品制造业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0212",
+          "event_date": "2024-06-24",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 6,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0213",
+          "event_date": "2024-06-26",
+          "industry": "L72商务服务业",
+          "n_candidates_all": 4,
+          "n_candidates_features_complete": 4
+        },
+        {
+          "event_id": "EV0214",
+          "event_date": "2024-06-26",
+          "industry": "B07石油和天然气开采业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0215",
+          "event_date": "2024-06-26",
+          "industry": "C19皮革、毛皮、羽毛及其制品和制鞋业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0216",
+          "event_date": "2024-06-26",
+          "industry": "C27医药制造业",
+          "n_candidates_all": 10,
+          "n_candidates_features_complete": 10
+        },
+        {
+          "event_id": "EV0217",
+          "event_date": "2024-07-02",
+          "industry": "K70房地产业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0218",
+          "event_date": "2024-07-04",
+          "industry": "C27医药制造业",
+          "n_candidates_all": 8,
+          "n_candidates_features_complete": 8
+        },
+        {
+          "event_id": "EV0219",
+          "event_date": "2024-07-08",
+          "industry": "C15酒、饮料和精制茶制造业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0220",
+          "event_date": "2024-07-10",
+          "industry": "E50建筑装饰、装修和其他建筑业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0221",
+          "event_date": "2024-07-18",
+          "industry": "C31黑色金属冶炼和压延加工业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0222",
+          "event_date": "2024-07-30",
+          "industry": "G55水上运输业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0223",
+          "event_date": "2024-08-20",
+          "industry": "C30非金属矿物制品业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0224",
+          "event_date": "2024-09-10",
+          "industry": "C34通用设备制造业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0225",
+          "event_date": "2024-10-09",
+          "industry": "C38电气机械和器材制造业",
+          "n_candidates_all": 6,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0226",
+          "event_date": "2024-10-29",
+          "industry": "L72商务服务业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0227",
+          "event_date": "2025-03-24",
+          "industry": "D45燃气生产和供应业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0228",
+          "event_date": "2025-04-15",
+          "industry": "C35专用设备制造业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0229",
+          "event_date": "2025-04-18",
+          "industry": "C36汽车制造业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0230",
+          "event_date": "2025-04-21",
+          "industry": "F52零售业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 4
+        },
+        {
+          "event_id": "EV0231",
+          "event_date": "2025-04-21",
+          "industry": "C36汽车制造业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0232",
+          "event_date": "2025-04-25",
+          "industry": "N79土地管理业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0233",
+          "event_date": "2025-05-06",
+          "industry": "A03畜牧业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0234",
+          "event_date": "2025-05-06",
+          "industry": "C35专用设备制造业",
+          "n_candidates_all": 7,
+          "n_candidates_features_complete": 7
+        },
+        {
+          "event_id": "EV0235",
+          "event_date": "2025-05-06",
+          "industry": "G59装卸搬运和仓储业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0236",
+          "event_date": "2025-05-06",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 21,
+          "n_candidates_features_complete": 21
+        },
+        {
+          "event_id": "EV0237",
+          "event_date": "2025-05-06",
+          "industry": "R87广播、电视、电影和录音制作业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0238",
+          "event_date": "2025-05-06",
+          "industry": "C19皮革、毛皮、羽毛及其制品和制鞋业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0239",
+          "event_date": "2025-05-06",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 8,
+          "n_candidates_features_complete": 8
+        },
+        {
+          "event_id": "EV0240",
+          "event_date": "2025-05-06",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 21,
+          "n_candidates_features_complete": 21
+        },
+        {
+          "event_id": "EV0241",
+          "event_date": "2025-05-07",
+          "industry": "C27医药制造业",
+          "n_candidates_all": 12,
+          "n_candidates_features_complete": 12
+        },
+        {
+          "event_id": "EV0242",
+          "event_date": "2025-05-13",
+          "industry": "F52零售业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0243",
+          "event_date": "2025-05-20",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 7,
+          "n_candidates_features_complete": 7
+        },
+        {
+          "event_id": "EV0244",
+          "event_date": "2025-05-20",
+          "industry": "D45燃气生产和供应业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0245",
+          "event_date": "2025-05-20",
+          "industry": "E50建筑装饰、装修和其他建筑业",
+          "n_candidates_all": 8,
+          "n_candidates_features_complete": 8
+        },
+        {
+          "event_id": "EV0246",
+          "event_date": "2025-05-20",
+          "industry": "C27医药制造业",
+          "n_candidates_all": 11,
+          "n_candidates_features_complete": 11
+        },
+        {
+          "event_id": "EV0247",
+          "event_date": "2025-05-20",
+          "industry": "C13农副食品加工业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0248",
+          "event_date": "2025-05-22",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 6,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0249",
+          "event_date": "2025-05-23",
+          "industry": "C23印刷和记录媒介复制业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0250",
+          "event_date": "2025-05-23",
+          "industry": "E48土木工程建筑业",
+          "n_candidates_all": 7,
+          "n_candidates_features_complete": 7
+        },
+        {
+          "event_id": "EV0251",
+          "event_date": "2025-05-26",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 18,
+          "n_candidates_features_complete": 18
+        },
+        {
+          "event_id": "EV0252",
+          "event_date": "2025-05-29",
+          "industry": "N77生态保护和环境治理业",
+          "n_candidates_all": 4,
+          "n_candidates_features_complete": 4
+        },
+        {
+          "event_id": "EV0253",
+          "event_date": "2025-06-03",
+          "industry": "C17纺织业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0254",
+          "event_date": "2025-06-03",
+          "industry": "C37铁路、船舶、航空航天和其他运输设备制造业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0255",
+          "event_date": "2025-06-04",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 18,
+          "n_candidates_features_complete": 18
+        },
+        {
+          "event_id": "EV0256",
+          "event_date": "2025-06-04",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 19,
+          "n_candidates_features_complete": 19
+        },
+        {
+          "event_id": "EV0257",
+          "event_date": "2025-06-05",
+          "industry": "B09有色金属矿采选业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0258",
+          "event_date": "2025-06-13",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0259",
+          "event_date": "2025-06-16",
+          "industry": "C24文教、工美、体育和娱乐用品制造业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0260",
+          "event_date": "2025-06-17",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 19,
+          "n_candidates_features_complete": 19
+        },
+        {
+          "event_id": "EV0261",
+          "event_date": "2025-06-24",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 17,
+          "n_candidates_features_complete": 17
+        },
+        {
+          "event_id": "EV0262",
+          "event_date": "2025-06-30",
+          "industry": "C38电气机械和器材制造业",
+          "n_candidates_all": 10,
+          "n_candidates_features_complete": 10
+        },
+        {
+          "event_id": "EV0263",
+          "event_date": "2025-06-30",
+          "industry": "C27医药制造业",
+          "n_candidates_all": 10,
+          "n_candidates_features_complete": 10
+        },
+        {
+          "event_id": "EV0264",
+          "event_date": "2025-07-09",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 17,
+          "n_candidates_features_complete": 17
+        },
+        {
+          "event_id": "EV0265",
+          "event_date": "2025-07-09",
+          "industry": "C38电气机械和器材制造业",
+          "n_candidates_all": 9,
+          "n_candidates_features_complete": 9
+        },
+        {
+          "event_id": "EV0266",
+          "event_date": "2025-07-15",
+          "industry": "E48土木工程建筑业",
+          "n_candidates_all": 6,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0267",
+          "event_date": "2025-07-16",
+          "industry": "F51批发业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0268",
+          "event_date": "2025-08-14",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 18,
+          "n_candidates_features_complete": 17
+        },
+        {
+          "event_id": "EV0269",
+          "event_date": "2025-08-14",
+          "industry": "B09有色金属矿采选业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0270",
+          "event_date": "2025-08-27",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 17,
+          "n_candidates_features_complete": 16
+        },
+        {
+          "event_id": "EV0271",
+          "event_date": "2025-10-29",
+          "industry": "G53铁路运输业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0272",
+          "event_date": "2025-11-10",
+          "industry": "I63电信、广播电视和卫星传输服务",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0273",
+          "event_date": "2025-11-12",
+          "industry": "I64互联网和相关服务",
+          "n_candidates_all": 4,
+          "n_candidates_features_complete": 4
+        },
+        {
+          "event_id": "EV0274",
+          "event_date": "2025-12-08",
+          "industry": "C40仪器仪表制造业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0275",
+          "event_date": "2025-12-11",
+          "industry": "I64互联网和相关服务",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0276",
+          "event_date": "2025-12-24",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 15,
+          "n_candidates_features_complete": 15
+        },
+        {
+          "event_id": "EV0277",
+          "event_date": "2026-01-13",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 18,
+          "n_candidates_features_complete": 18
+        },
+        {
+          "event_id": "EV0278",
+          "event_date": "2026-01-14",
+          "industry": "C38电气机械和器材制造业",
+          "n_candidates_all": 8,
+          "n_candidates_features_complete": 8
+        },
+        {
+          "event_id": "EV0279",
+          "event_date": "2026-03-30",
+          "industry": "C40仪器仪表制造业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0280",
+          "event_date": "2026-03-31",
+          "industry": "C35专用设备制造业",
+          "n_candidates_all": 11,
+          "n_candidates_features_complete": 11
+        },
+        {
+          "event_id": "EV0281",
+          "event_date": "2026-04-14",
+          "industry": "J69其他金融业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0282",
+          "event_date": "2026-04-16",
+          "industry": "I64互联网和相关服务",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0283",
+          "event_date": "2026-04-20",
+          "industry": "L72商务服务业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0284",
+          "event_date": "2026-04-20",
+          "industry": "C37铁路、船舶、航空航天和其他运输设备制造业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0285",
+          "event_date": "2026-04-21",
+          "industry": "E48土木工程建筑业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0286",
+          "event_date": "2026-04-21",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 19,
+          "n_candidates_features_complete": 19
+        },
+        {
+          "event_id": "EV0287",
+          "event_date": "2026-04-30",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 21,
+          "n_candidates_features_complete": 21
+        },
+        {
+          "event_id": "EV0288",
+          "event_date": "2026-05-06",
+          "industry": "C37铁路、船舶、航空航天和其他运输设备制造业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0289",
+          "event_date": "2026-05-06",
+          "industry": "C30非金属矿物制品业",
+          "n_candidates_all": 4,
+          "n_candidates_features_complete": 4
+        },
+        {
+          "event_id": "EV0290",
+          "event_date": "2026-05-13",
+          "industry": "C27医药制造业",
+          "n_candidates_all": 17,
+          "n_candidates_features_complete": 17
+        },
+        {
+          "event_id": "EV0291",
+          "event_date": "2026-05-13",
+          "industry": "C13农副食品加工业",
+          "n_candidates_all": 7,
+          "n_candidates_features_complete": 7
+        },
+        {
+          "event_id": "EV0292",
+          "event_date": "2026-05-13",
+          "industry": "C35专用设备制造业",
+          "n_candidates_all": 17,
+          "n_candidates_features_complete": 17
+        },
+        {
+          "event_id": "EV0293",
+          "event_date": "2026-05-14",
+          "industry": "N77生态保护和环境治理业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0294",
+          "event_date": "2026-05-18",
+          "industry": "N78公共设施管理业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0295",
+          "event_date": "2026-05-20",
+          "industry": "C27医药制造业",
+          "n_candidates_all": 16,
+          "n_candidates_features_complete": 16
+        },
+        {
+          "event_id": "EV0296",
+          "event_date": "2026-05-20",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 21,
+          "n_candidates_features_complete": 21
+        },
+        {
+          "event_id": "EV0297",
+          "event_date": "2026-05-20",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 22,
+          "n_candidates_features_complete": 22
+        },
+        {
+          "event_id": "EV0298",
+          "event_date": "2026-05-20",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 21,
+          "n_candidates_features_complete": 21
+        },
+        {
+          "event_id": "EV0299",
+          "event_date": "2026-05-21",
+          "industry": "K70房地产业",
+          "n_candidates_all": 8,
+          "n_candidates_features_complete": 8
+        },
+        {
+          "event_id": "EV0300",
+          "event_date": "2026-05-21",
+          "industry": "E50建筑装饰、装修和其他建筑业",
+          "n_candidates_all": 8,
+          "n_candidates_features_complete": 8
+        },
+        {
+          "event_id": "EV0301",
+          "event_date": "2026-05-25",
+          "industry": "C27医药制造业",
+          "n_candidates_all": 15,
+          "n_candidates_features_complete": 15
+        },
+        {
+          "event_id": "EV0302",
+          "event_date": "2026-05-28",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 21,
+          "n_candidates_features_complete": 21
+        },
+        {
+          "event_id": "EV0303",
+          "event_date": "2026-06-01",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 12,
+          "n_candidates_features_complete": 12
+        },
+        {
+          "event_id": "EV0304",
+          "event_date": "2026-06-02",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 20,
+          "n_candidates_features_complete": 20
+        },
+        {
+          "event_id": "EV0305",
+          "event_date": "2026-06-02",
+          "industry": "R87广播、电视、电影和录音制作业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0306",
+          "event_date": "2026-06-03",
+          "industry": "K70房地产业",
+          "n_candidates_all": 6,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0307",
+          "event_date": "2026-06-03",
+          "industry": "K70房地产业",
+          "n_candidates_all": 6,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0308",
+          "event_date": "2026-06-03",
+          "industry": "E48土木工程建筑业",
+          "n_candidates_all": 8,
+          "n_candidates_features_complete": 8
+        },
+        {
+          "event_id": "EV0309",
+          "event_date": "2026-06-03",
+          "industry": "C13农副食品加工业",
+          "n_candidates_all": 6,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0310",
+          "event_date": "2026-06-09",
+          "industry": "I64互联网和相关服务",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0311",
+          "event_date": "2026-06-11",
+          "industry": "P83教育",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0312",
+          "event_date": "2026-06-11",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 11,
+          "n_candidates_features_complete": 11
+        },
+        {
+          "event_id": "EV0313",
+          "event_date": "2026-06-12",
+          "industry": "M75科技推广和应用服务业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0314",
+          "event_date": "2026-06-12",
+          "industry": "C27医药制造业",
+          "n_candidates_all": 15,
+          "n_candidates_features_complete": 15
+        },
+        {
+          "event_id": "EV0315",
+          "event_date": "2026-06-12",
+          "industry": "C38电气机械和器材制造业",
+          "n_candidates_all": 11,
+          "n_candidates_features_complete": 11
+        },
+        {
+          "event_id": "EV0316",
+          "event_date": "2026-06-15",
+          "industry": "C40仪器仪表制造业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0317",
+          "event_date": "2026-06-15",
+          "industry": "C34通用设备制造业",
+          "n_candidates_all": 10,
+          "n_candidates_features_complete": 10
+        },
+        {
+          "event_id": "EV0318",
+          "event_date": "2026-06-16",
+          "industry": "C15酒、饮料和精制茶制造业",
+          "n_candidates_all": 4,
+          "n_candidates_features_complete": 4
+        },
+        {
+          "event_id": "EV0319",
+          "event_date": "2026-06-16",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 10,
+          "n_candidates_features_complete": 10
+        },
+        {
+          "event_id": "EV0320",
+          "event_date": "2026-06-16",
+          "industry": "E50建筑装饰、装修和其他建筑业",
+          "n_candidates_all": 7,
+          "n_candidates_features_complete": 7
+        },
+        {
+          "event_id": "EV0321",
+          "event_date": "2026-06-16",
+          "industry": "C37铁路、船舶、航空航天和其他运输设备制造业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0322",
+          "event_date": "2026-06-16",
+          "industry": "G54道路运输业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0323",
+          "event_date": "2026-06-18",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 9,
+          "n_candidates_features_complete": 9
+        },
+        {
+          "event_id": "EV0324",
+          "event_date": "2026-06-22",
+          "industry": "C38电气机械和器材制造业",
+          "n_candidates_all": 10,
+          "n_candidates_features_complete": 10
+        },
+        {
+          "event_id": "EV0325",
+          "event_date": "2026-06-22",
+          "industry": "C18纺织服装、服饰业",
+          "n_candidates_all": 6,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0326",
+          "event_date": "2026-06-22",
+          "industry": "C35专用设备制造业",
+          "n_candidates_all": 16,
+          "n_candidates_features_complete": 16
+        },
+        {
+          "event_id": "EV0327",
+          "event_date": "2026-06-22",
+          "industry": "A03畜牧业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0328",
+          "event_date": "2026-06-23",
+          "industry": "B07石油和天然气开采业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0329",
+          "event_date": "2026-06-26",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 20,
+          "n_candidates_features_complete": 20
+        },
+        {
+          "event_id": "EV0330",
+          "event_date": "2026-06-26",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 21,
+          "n_candidates_features_complete": 21
+        },
+        {
+          "event_id": "EV0331",
+          "event_date": "2026-06-29",
+          "industry": "C13农副食品加工业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0332",
+          "event_date": "2026-07-01",
+          "industry": "I64互联网和相关服务",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0333",
+          "event_date": "2026-07-01",
+          "industry": "C21家具制造业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0334",
+          "event_date": "2026-07-01",
+          "industry": "C29橡胶和塑料制品业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0335",
+          "event_date": "2026-07-02",
+          "industry": "C34通用设备制造业",
+          "n_candidates_all": 9,
+          "n_candidates_features_complete": 9
+        },
+        {
+          "event_id": "EV0336",
+          "event_date": "2026-07-02",
+          "industry": "K70房地产业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0337",
+          "event_date": "2026-07-02",
+          "industry": "I63电信、广播电视和卫星传输服务",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0338",
+          "event_date": "2026-07-14",
+          "industry": "C38电气机械和器材制造业",
+          "n_candidates_all": 9,
+          "n_candidates_features_complete": 9
+        },
+        {
+          "event_id": "EV0339",
+          "event_date": "2026-07-20",
+          "industry": "C18纺织服装、服饰业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0340",
+          "event_date": "2026-07-20",
+          "industry": "E50建筑装饰、装修和其他建筑业",
+          "n_candidates_all": 6,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0341",
+          "event_date": "2026-07-23",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 20,
+          "n_candidates_features_complete": 20
+        },
+        {
+          "event_id": "EV0342",
+          "event_date": "2026-07-30",
+          "industry": "M74专业技术服务业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0343",
+          "event_date": "2026-08-05",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 19,
+          "n_candidates_features_complete": 19
+        },
+        {
+          "event_id": "EV0344",
+          "event_date": "2026-08-05",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 20,
+          "n_candidates_features_complete": 20
+        },
+        {
+          "event_id": "EV0345",
+          "event_date": "2026-08-07",
+          "industry": "C38电气机械和器材制造业",
+          "n_candidates_all": 8,
+          "n_candidates_features_complete": 8
+        },
+        {
+          "event_id": "EV0346",
+          "event_date": "2026-08-13",
+          "industry": "C35专用设备制造业",
+          "n_candidates_all": 16,
+          "n_candidates_features_complete": 16
+        },
+        {
+          "event_id": "EV0347",
+          "event_date": "2026-08-26",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 9,
+          "n_candidates_features_complete": 9
+        },
+        {
+          "event_id": "EV0348",
+          "event_date": "2026-08-26",
+          "industry": "C38电气机械和器材制造业",
+          "n_candidates_all": 7,
+          "n_candidates_features_complete": 7
+        },
+        {
+          "event_id": "EV0349",
+          "event_date": "2026-08-31",
+          "industry": "C42废弃资源综合利用业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0350",
+          "event_date": "2026-08-31",
+          "industry": "E48土木工程建筑业",
+          "n_candidates_all": 6,
+          "n_candidates_features_complete": 6
+        }
+      ]
+    },
+    "strict_window_still_st": {
+      "n_events": 350,
+      "all_candidates": {
+        "n_candidates_total": 2058,
+        "n_events_zero": 43,
+        "n_events_positive": 307,
+        "n_events_ge3": 222,
+        "distribution": {
+          "0": 43,
+          "1": 49,
+          "2": 36,
+          "3": 25,
+          "4": 19,
+          "5": 31,
+          "6": 17,
+          "7": 19,
+          "8": 10,
+          "9": 21,
+          "10": 14,
+          "11": 11,
+          "12": 8,
+          "13": 6,
+          "14": 8,
+          "15": 7,
+          "16": 4,
+          "17": 7,
+          "18": 3,
+          "19": 3,
+          "20": 8,
+          "21": 1
+        }
+      },
+      "features_complete_candidates": {
+        "n_candidates_total": 2023,
+        "n_events_zero": 43,
+        "n_events_positive": 307,
+        "n_events_ge3": 222,
+        "mean": 5.78,
+        "median": 5.0,
+        "min": 0,
+        "max": 21,
+        "distribution": {
+          "0": 43,
+          "1": 51,
+          "2": 34,
+          "3": 26,
+          "4": 19,
+          "5": 31,
+          "6": 21,
+          "7": 18,
+          "8": 13,
+          "9": 20,
+          "10": 10,
+          "11": 9,
+          "12": 10,
+          "13": 6,
+          "14": 6,
+          "15": 7,
+          "16": 6,
+          "17": 5,
+          "18": 3,
+          "19": 3,
+          "20": 8,
+          "21": 1
+        },
+        "zero_candidate_event_ids": [
+          "EV0017",
+          "EV0027",
+          "EV0034",
+          "EV0052",
+          "EV0064",
+          "EV0075",
+          "EV0085",
+          "EV0087",
+          "EV0095",
+          "EV0096",
+          "EV0099",
+          "EV0100",
+          "EV0102",
+          "EV0132",
+          "EV0136",
+          "EV0137",
+          "EV0139",
+          "EV0143",
+          "EV0164",
+          "EV0165",
+          "EV0177",
+          "EV0186",
+          "EV0187",
+          "EV0191",
+          "EV0193",
+          "EV0194",
+          "EV0197",
+          "EV0198",
+          "EV0204",
+          "EV0207",
+          "EV0221",
+          "EV0232",
+          "EV0235",
+          "EV0249",
+          "EV0253",
+          "EV0259",
+          "EV0269",
+          "EV0271",
+          "EV0281",
+          "EV0313",
+          "EV0327",
+          "EV0337",
+          "EV0349"
+        ]
+      },
+      "per_event": [
+        {
+          "event_id": "EV0001",
+          "event_date": "2021-03-01",
+          "industry": "C38电气机械和器材制造业",
+          "n_candidates_all": 14,
+          "n_candidates_features_complete": 12
+        },
+        {
+          "event_id": "EV0002",
+          "event_date": "2021-03-15",
+          "industry": "S91综合",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0003",
+          "event_date": "2021-03-16",
+          "industry": "C32有色金属冶炼和压延加工业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0004",
+          "event_date": "2021-03-22",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 14,
+          "n_candidates_features_complete": 13
+        },
+        {
+          "event_id": "EV0005",
+          "event_date": "2021-03-22",
+          "industry": "C29橡胶和塑料制品业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0006",
+          "event_date": "2021-03-23",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 15,
+          "n_candidates_features_complete": 15
+        },
+        {
+          "event_id": "EV0007",
+          "event_date": "2021-03-23",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 4
+        },
+        {
+          "event_id": "EV0008",
+          "event_date": "2021-04-01",
+          "industry": "C34通用设备制造业",
+          "n_candidates_all": 9,
+          "n_candidates_features_complete": 9
+        },
+        {
+          "event_id": "EV0009",
+          "event_date": "2021-04-02",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 13,
+          "n_candidates_features_complete": 12
+        },
+        {
+          "event_id": "EV0010",
+          "event_date": "2021-04-02",
+          "industry": "C35专用设备制造业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0011",
+          "event_date": "2021-04-06",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 15,
+          "n_candidates_features_complete": 15
+        },
+        {
+          "event_id": "EV0012",
+          "event_date": "2021-04-06",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 15,
+          "n_candidates_features_complete": 15
+        },
+        {
+          "event_id": "EV0013",
+          "event_date": "2021-04-09",
+          "industry": "C15酒、饮料和精制茶制造业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0014",
+          "event_date": "2021-04-12",
+          "industry": "S91综合",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0015",
+          "event_date": "2021-04-13",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 10,
+          "n_candidates_features_complete": 9
+        },
+        {
+          "event_id": "EV0016",
+          "event_date": "2021-04-14",
+          "industry": "C38电气机械和器材制造业",
+          "n_candidates_all": 10,
+          "n_candidates_features_complete": 8
+        },
+        {
+          "event_id": "EV0017",
+          "event_date": "2021-04-14",
+          "industry": "H62餐饮业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0018",
+          "event_date": "2021-04-15",
+          "industry": "C35专用设备制造业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0019",
+          "event_date": "2021-04-16",
+          "industry": "D44电力、热力生产和供应业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0020",
+          "event_date": "2021-04-16",
+          "industry": "C31黑色金属冶炼和压延加工业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0021",
+          "event_date": "2021-04-16",
+          "industry": "C38电气机械和器材制造业",
+          "n_candidates_all": 10,
+          "n_candidates_features_complete": 8
+        },
+        {
+          "event_id": "EV0022",
+          "event_date": "2021-04-19",
+          "industry": "C32有色金属冶炼和压延加工业",
+          "n_candidates_all": 4,
+          "n_candidates_features_complete": 4
+        },
+        {
+          "event_id": "EV0023",
+          "event_date": "2021-04-19",
+          "industry": "C36汽车制造业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0024",
+          "event_date": "2021-04-19",
+          "industry": "C35专用设备制造业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0025",
+          "event_date": "2021-04-20",
+          "industry": "C38电气机械和器材制造业",
+          "n_candidates_all": 10,
+          "n_candidates_features_complete": 8
+        },
+        {
+          "event_id": "EV0026",
+          "event_date": "2021-04-26",
+          "industry": "C36汽车制造业",
+          "n_candidates_all": 4,
+          "n_candidates_features_complete": 4
+        },
+        {
+          "event_id": "EV0027",
+          "event_date": "2021-04-28",
+          "industry": "M75科技推广和应用服务业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0028",
+          "event_date": "2021-04-28",
+          "industry": "F52零售业",
+          "n_candidates_all": 4,
+          "n_candidates_features_complete": 4
+        },
+        {
+          "event_id": "EV0029",
+          "event_date": "2021-04-28",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 10,
+          "n_candidates_features_complete": 9
+        },
+        {
+          "event_id": "EV0030",
+          "event_date": "2021-04-30",
+          "industry": "D44电力、热力生产和供应业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0031",
+          "event_date": "2021-05-07",
+          "industry": "I64互联网和相关服务",
+          "n_candidates_all": 12,
+          "n_candidates_features_complete": 12
+        },
+        {
+          "event_id": "EV0032",
+          "event_date": "2021-05-10",
+          "industry": "C34通用设备制造业",
+          "n_candidates_all": 7,
+          "n_candidates_features_complete": 7
+        },
+        {
+          "event_id": "EV0033",
+          "event_date": "2021-05-10",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 12,
+          "n_candidates_features_complete": 12
+        },
+        {
+          "event_id": "EV0034",
+          "event_date": "2021-05-10",
+          "industry": "G58多式联运和运输代理业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0035",
+          "event_date": "2021-05-10",
+          "industry": "K70房地产业",
+          "n_candidates_all": 11,
+          "n_candidates_features_complete": 11
+        },
+        {
+          "event_id": "EV0036",
+          "event_date": "2021-05-10",
+          "industry": "C34通用设备制造业",
+          "n_candidates_all": 7,
+          "n_candidates_features_complete": 7
+        },
+        {
+          "event_id": "EV0037",
+          "event_date": "2021-05-11",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 12,
+          "n_candidates_features_complete": 12
+        },
+        {
+          "event_id": "EV0038",
+          "event_date": "2021-05-11",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 12,
+          "n_candidates_features_complete": 12
+        },
+        {
+          "event_id": "EV0039",
+          "event_date": "2021-05-12",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 15,
+          "n_candidates_features_complete": 15
+        },
+        {
+          "event_id": "EV0040",
+          "event_date": "2021-05-12",
+          "industry": "C27医药制造业",
+          "n_candidates_all": 7,
+          "n_candidates_features_complete": 7
+        },
+        {
+          "event_id": "EV0041",
+          "event_date": "2021-05-13",
+          "industry": "C38电气机械和器材制造业",
+          "n_candidates_all": 11,
+          "n_candidates_features_complete": 11
+        },
+        {
+          "event_id": "EV0042",
+          "event_date": "2021-05-13",
+          "industry": "C21家具制造业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0043",
+          "event_date": "2021-05-17",
+          "industry": "C34通用设备制造业",
+          "n_candidates_all": 6,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0044",
+          "event_date": "2021-05-17",
+          "industry": "C33金属制品业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0045",
+          "event_date": "2021-05-17",
+          "industry": "G54道路运输业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0046",
+          "event_date": "2021-05-17",
+          "industry": "C27医药制造业",
+          "n_candidates_all": 6,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0047",
+          "event_date": "2021-05-19",
+          "industry": "F52零售业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0048",
+          "event_date": "2021-05-19",
+          "industry": "A01农业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0049",
+          "event_date": "2021-05-19",
+          "industry": "C30非金属矿物制品业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0050",
+          "event_date": "2021-05-19",
+          "industry": "C15酒、饮料和精制茶制造业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0051",
+          "event_date": "2021-05-19",
+          "industry": "D44电力、热力生产和供应业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0052",
+          "event_date": "2021-05-19",
+          "industry": "C23印刷和记录媒介复制业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0053",
+          "event_date": "2021-05-19",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 14,
+          "n_candidates_features_complete": 14
+        },
+        {
+          "event_id": "EV0054",
+          "event_date": "2021-05-20",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 14,
+          "n_candidates_features_complete": 14
+        },
+        {
+          "event_id": "EV0055",
+          "event_date": "2021-05-20",
+          "industry": "F52零售业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0056",
+          "event_date": "2021-05-25",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 7,
+          "n_candidates_features_complete": 7
+        },
+        {
+          "event_id": "EV0057",
+          "event_date": "2021-05-25",
+          "industry": "I64互联网和相关服务",
+          "n_candidates_all": 12,
+          "n_candidates_features_complete": 12
+        },
+        {
+          "event_id": "EV0058",
+          "event_date": "2021-05-25",
+          "industry": "R87广播、电视、电影和录音制作业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0059",
+          "event_date": "2021-05-26",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 13,
+          "n_candidates_features_complete": 13
+        },
+        {
+          "event_id": "EV0060",
+          "event_date": "2021-05-26",
+          "industry": "C32有色金属冶炼和压延加工业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0061",
+          "event_date": "2021-05-26",
+          "industry": "F52零售业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0062",
+          "event_date": "2021-05-27",
+          "industry": "C36汽车制造业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0063",
+          "event_date": "2021-05-31",
+          "industry": "C40仪器仪表制造业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0064",
+          "event_date": "2021-06-01",
+          "industry": "C25石油、煤炭及其他燃料加工业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0065",
+          "event_date": "2021-06-03",
+          "industry": "K70房地产业",
+          "n_candidates_all": 10,
+          "n_candidates_features_complete": 10
+        },
+        {
+          "event_id": "EV0066",
+          "event_date": "2021-06-04",
+          "industry": "I64互联网和相关服务",
+          "n_candidates_all": 12,
+          "n_candidates_features_complete": 12
+        },
+        {
+          "event_id": "EV0067",
+          "event_date": "2021-06-04",
+          "industry": "C36汽车制造业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0068",
+          "event_date": "2021-06-08",
+          "industry": "C17纺织业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0069",
+          "event_date": "2021-06-09",
+          "industry": "C34通用设备制造业",
+          "n_candidates_all": 4,
+          "n_candidates_features_complete": 4
+        },
+        {
+          "event_id": "EV0070",
+          "event_date": "2021-06-11",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 13,
+          "n_candidates_features_complete": 13
+        },
+        {
+          "event_id": "EV0071",
+          "event_date": "2021-06-11",
+          "industry": "R87广播、电视、电影和录音制作业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0072",
+          "event_date": "2021-06-17",
+          "industry": "C34通用设备制造业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0073",
+          "event_date": "2021-06-17",
+          "industry": "K70房地产业",
+          "n_candidates_all": 10,
+          "n_candidates_features_complete": 10
+        },
+        {
+          "event_id": "EV0074",
+          "event_date": "2021-06-21",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 13,
+          "n_candidates_features_complete": 13
+        },
+        {
+          "event_id": "EV0075",
+          "event_date": "2021-06-22",
+          "industry": "C37铁路、船舶、航空航天和其他运输设备制造业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0076",
+          "event_date": "2021-06-22",
+          "industry": "E50建筑装饰、装修和其他建筑业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0077",
+          "event_date": "2021-06-28",
+          "industry": "C32有色金属冶炼和压延加工业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0078",
+          "event_date": "2021-07-15",
+          "industry": "C34通用设备制造业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0079",
+          "event_date": "2021-07-16",
+          "industry": "C38电气机械和器材制造业",
+          "n_candidates_all": 10,
+          "n_candidates_features_complete": 10
+        },
+        {
+          "event_id": "EV0080",
+          "event_date": "2021-07-28",
+          "industry": "C14食品制造业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0081",
+          "event_date": "2021-08-04",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 12,
+          "n_candidates_features_complete": 12
+        },
+        {
+          "event_id": "EV0082",
+          "event_date": "2021-08-10",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 12,
+          "n_candidates_features_complete": 12
+        },
+        {
+          "event_id": "EV0083",
+          "event_date": "2021-08-10",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 7,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0084",
+          "event_date": "2021-08-10",
+          "industry": "C15酒、饮料和精制茶制造业",
+          "n_candidates_all": 4,
+          "n_candidates_features_complete": 4
+        },
+        {
+          "event_id": "EV0085",
+          "event_date": "2021-09-23",
+          "industry": "C21家具制造业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0086",
+          "event_date": "2021-12-02",
+          "industry": "L72商务服务业",
+          "n_candidates_all": 8,
+          "n_candidates_features_complete": 8
+        },
+        {
+          "event_id": "EV0087",
+          "event_date": "2021-12-17",
+          "industry": "B11开采专业及辅助性活动",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0088",
+          "event_date": "2021-12-20",
+          "industry": "C14食品制造业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0089",
+          "event_date": "2022-03-28",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 11,
+          "n_candidates_features_complete": 11
+        },
+        {
+          "event_id": "EV0090",
+          "event_date": "2022-03-28",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 7,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0091",
+          "event_date": "2022-04-11",
+          "industry": "C40仪器仪表制造业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0092",
+          "event_date": "2022-04-12",
+          "industry": "L72商务服务业",
+          "n_candidates_all": 7,
+          "n_candidates_features_complete": 7
+        },
+        {
+          "event_id": "EV0093",
+          "event_date": "2022-04-12",
+          "industry": "C15酒、饮料和精制茶制造业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0094",
+          "event_date": "2022-04-18",
+          "industry": "Q84卫生",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0095",
+          "event_date": "2022-04-18",
+          "industry": "B06煤炭开采和洗选业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0096",
+          "event_date": "2022-04-19",
+          "industry": "C22造纸和纸制品业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0097",
+          "event_date": "2022-04-21",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 11,
+          "n_candidates_features_complete": 8
+        },
+        {
+          "event_id": "EV0098",
+          "event_date": "2022-04-27",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 9,
+          "n_candidates_features_complete": 7
+        },
+        {
+          "event_id": "EV0099",
+          "event_date": "2022-05-05",
+          "industry": "M73研究和试验发展",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0100",
+          "event_date": "2022-05-06",
+          "industry": "C31黑色金属冶炼和压延加工业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0101",
+          "event_date": "2022-05-10",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0102",
+          "event_date": "2022-05-10",
+          "industry": "A01农业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0103",
+          "event_date": "2022-05-10",
+          "industry": "C35专用设备制造业",
+          "n_candidates_all": 10,
+          "n_candidates_features_complete": 10
+        },
+        {
+          "event_id": "EV0104",
+          "event_date": "2022-05-11",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 9,
+          "n_candidates_features_complete": 9
+        },
+        {
+          "event_id": "EV0105",
+          "event_date": "2022-05-11",
+          "industry": "K70房地产业",
+          "n_candidates_all": 6,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0106",
+          "event_date": "2022-05-12",
+          "industry": "C15酒、饮料和精制茶制造业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0107",
+          "event_date": "2022-05-13",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0108",
+          "event_date": "2022-05-16",
+          "industry": "S91综合",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0109",
+          "event_date": "2022-05-18",
+          "industry": "C35专用设备制造业",
+          "n_candidates_all": 10,
+          "n_candidates_features_complete": 10
+        },
+        {
+          "event_id": "EV0110",
+          "event_date": "2022-05-20",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 11,
+          "n_candidates_features_complete": 11
+        },
+        {
+          "event_id": "EV0111",
+          "event_date": "2022-05-20",
+          "industry": "L72商务服务业",
+          "n_candidates_all": 7,
+          "n_candidates_features_complete": 7
+        },
+        {
+          "event_id": "EV0112",
+          "event_date": "2022-05-20",
+          "industry": "N78公共设施管理业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0113",
+          "event_date": "2022-05-20",
+          "industry": "C32有色金属冶炼和压延加工业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0114",
+          "event_date": "2022-05-23",
+          "industry": "C40仪器仪表制造业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0115",
+          "event_date": "2022-05-23",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0116",
+          "event_date": "2022-05-25",
+          "industry": "C18纺织服装、服饰业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0117",
+          "event_date": "2022-05-26",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0118",
+          "event_date": "2022-05-26",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0119",
+          "event_date": "2022-05-26",
+          "industry": "B09有色金属矿采选业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0120",
+          "event_date": "2022-05-27",
+          "industry": "N78公共设施管理业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0121",
+          "event_date": "2022-05-27",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0122",
+          "event_date": "2022-05-31",
+          "industry": "L72商务服务业",
+          "n_candidates_all": 6,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0123",
+          "event_date": "2022-06-02",
+          "industry": "E50建筑装饰、装修和其他建筑业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0124",
+          "event_date": "2022-06-06",
+          "industry": "C24文教、工美、体育和娱乐用品制造业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0125",
+          "event_date": "2022-06-10",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 11,
+          "n_candidates_features_complete": 11
+        },
+        {
+          "event_id": "EV0126",
+          "event_date": "2022-06-15",
+          "industry": "K70房地产业",
+          "n_candidates_all": 4,
+          "n_candidates_features_complete": 4
+        },
+        {
+          "event_id": "EV0127",
+          "event_date": "2022-06-23",
+          "industry": "L72商务服务业",
+          "n_candidates_all": 6,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0128",
+          "event_date": "2022-06-24",
+          "industry": "R87广播、电视、电影和录音制作业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0129",
+          "event_date": "2022-06-27",
+          "industry": "C28化学纤维制造业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0130",
+          "event_date": "2022-07-01",
+          "industry": "K70房地产业",
+          "n_candidates_all": 4,
+          "n_candidates_features_complete": 4
+        },
+        {
+          "event_id": "EV0131",
+          "event_date": "2022-07-01",
+          "industry": "Q84卫生",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0132",
+          "event_date": "2022-07-01",
+          "industry": "C32有色金属冶炼和压延加工业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0133",
+          "event_date": "2022-07-04",
+          "industry": "Q84卫生",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0134",
+          "event_date": "2022-07-05",
+          "industry": "F52零售业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0135",
+          "event_date": "2022-08-16",
+          "industry": "F51批发业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0136",
+          "event_date": "2022-08-16",
+          "industry": "C13农副食品加工业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0137",
+          "event_date": "2022-08-18",
+          "industry": "C42废弃资源综合利用业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0138",
+          "event_date": "2022-08-22",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 11,
+          "n_candidates_features_complete": 10
+        },
+        {
+          "event_id": "EV0139",
+          "event_date": "2022-08-24",
+          "industry": "C33金属制品业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0140",
+          "event_date": "2022-09-15",
+          "industry": "S91综合",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0141",
+          "event_date": "2022-09-23",
+          "industry": "C38电气机械和器材制造业",
+          "n_candidates_all": 10,
+          "n_candidates_features_complete": 10
+        },
+        {
+          "event_id": "EV0142",
+          "event_date": "2022-09-30",
+          "industry": "F52零售业",
+          "n_candidates_all": 4,
+          "n_candidates_features_complete": 4
+        },
+        {
+          "event_id": "EV0143",
+          "event_date": "2022-09-30",
+          "industry": "G56航空运输业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0144",
+          "event_date": "2022-10-10",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 11,
+          "n_candidates_features_complete": 11
+        },
+        {
+          "event_id": "EV0145",
+          "event_date": "2022-10-14",
+          "industry": "K70房地产业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0146",
+          "event_date": "2022-11-03",
+          "industry": "C36汽车制造业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0147",
+          "event_date": "2022-11-09",
+          "industry": "C36汽车制造业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0148",
+          "event_date": "2022-11-17",
+          "industry": "I64互联网和相关服务",
+          "n_candidates_all": 6,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0149",
+          "event_date": "2022-11-24",
+          "industry": "F51批发业",
+          "n_candidates_all": 4,
+          "n_candidates_features_complete": 4
+        },
+        {
+          "event_id": "EV0150",
+          "event_date": "2022-12-12",
+          "industry": "L72商务服务业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0151",
+          "event_date": "2023-02-28",
+          "industry": "C34通用设备制造业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0152",
+          "event_date": "2023-03-21",
+          "industry": "C38电气机械和器材制造业",
+          "n_candidates_all": 8,
+          "n_candidates_features_complete": 7
+        },
+        {
+          "event_id": "EV0153",
+          "event_date": "2023-04-03",
+          "industry": "D44电力、热力生产和供应业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0154",
+          "event_date": "2023-04-03",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 9,
+          "n_candidates_features_complete": 8
+        },
+        {
+          "event_id": "EV0155",
+          "event_date": "2023-04-04",
+          "industry": "C27医药制造业",
+          "n_candidates_all": 8,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0156",
+          "event_date": "2023-04-13",
+          "industry": "C38电气机械和器材制造业",
+          "n_candidates_all": 8,
+          "n_candidates_features_complete": 7
+        },
+        {
+          "event_id": "EV0157",
+          "event_date": "2023-04-17",
+          "industry": "C13农副食品加工业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0158",
+          "event_date": "2023-04-17",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 9,
+          "n_candidates_features_complete": 8
+        },
+        {
+          "event_id": "EV0159",
+          "event_date": "2023-04-20",
+          "industry": "C35专用设备制造业",
+          "n_candidates_all": 7,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0160",
+          "event_date": "2023-05-08",
+          "industry": "C35专用设备制造业",
+          "n_candidates_all": 6,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0161",
+          "event_date": "2023-05-10",
+          "industry": "I64互联网和相关服务",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0162",
+          "event_date": "2023-05-10",
+          "industry": "K70房地产业",
+          "n_candidates_all": 13,
+          "n_candidates_features_complete": 13
+        },
+        {
+          "event_id": "EV0163",
+          "event_date": "2023-05-11",
+          "industry": "C27医药制造业",
+          "n_candidates_all": 7,
+          "n_candidates_features_complete": 7
+        },
+        {
+          "event_id": "EV0164",
+          "event_date": "2023-05-12",
+          "industry": "C28化学纤维制造业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0165",
+          "event_date": "2023-05-17",
+          "industry": "C29橡胶和塑料制品业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0166",
+          "event_date": "2023-05-19",
+          "industry": "C35专用设备制造业",
+          "n_candidates_all": 4,
+          "n_candidates_features_complete": 4
+        },
+        {
+          "event_id": "EV0167",
+          "event_date": "2023-05-23",
+          "industry": "C34通用设备制造业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0168",
+          "event_date": "2023-05-30",
+          "industry": "A04渔业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0169",
+          "event_date": "2023-05-31",
+          "industry": "C38电气机械和器材制造业",
+          "n_candidates_all": 6,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0170",
+          "event_date": "2023-06-01",
+          "industry": "F51批发业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0171",
+          "event_date": "2023-06-02",
+          "industry": "N78公共设施管理业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0172",
+          "event_date": "2023-06-07",
+          "industry": "A03畜牧业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0173",
+          "event_date": "2023-06-12",
+          "industry": "C35专用设备制造业",
+          "n_candidates_all": 4,
+          "n_candidates_features_complete": 4
+        },
+        {
+          "event_id": "EV0174",
+          "event_date": "2023-06-13",
+          "industry": "D44电力、热力生产和供应业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0175",
+          "event_date": "2023-06-14",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 13,
+          "n_candidates_features_complete": 13
+        },
+        {
+          "event_id": "EV0176",
+          "event_date": "2023-06-15",
+          "industry": "C35专用设备制造业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0177",
+          "event_date": "2023-06-19",
+          "industry": "C40仪器仪表制造业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0178",
+          "event_date": "2023-06-21",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 4,
+          "n_candidates_features_complete": 4
+        },
+        {
+          "event_id": "EV0179",
+          "event_date": "2023-06-28",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 8,
+          "n_candidates_features_complete": 8
+        },
+        {
+          "event_id": "EV0180",
+          "event_date": "2023-06-28",
+          "industry": "S91综合",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0181",
+          "event_date": "2023-07-17",
+          "industry": "C35专用设备制造业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0182",
+          "event_date": "2023-07-24",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0183",
+          "event_date": "2023-07-28",
+          "industry": "C37铁路、船舶、航空航天和其他运输设备制造业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0184",
+          "event_date": "2023-08-18",
+          "industry": "C15酒、饮料和精制茶制造业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0185",
+          "event_date": "2023-09-05",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 10,
+          "n_candidates_features_complete": 10
+        },
+        {
+          "event_id": "EV0186",
+          "event_date": "2023-09-05",
+          "industry": "P83教育",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0187",
+          "event_date": "2023-10-19",
+          "industry": "C42废弃资源综合利用业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0188",
+          "event_date": "2023-11-03",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 9,
+          "n_candidates_features_complete": 9
+        },
+        {
+          "event_id": "EV0189",
+          "event_date": "2023-11-07",
+          "industry": "C38电气机械和器材制造业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0190",
+          "event_date": "2023-11-07",
+          "industry": "J69其他金融业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0191",
+          "event_date": "2024-05-16",
+          "industry": "C37铁路、船舶、航空航天和其他运输设备制造业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0192",
+          "event_date": "2024-05-21",
+          "industry": "K70房地产业",
+          "n_candidates_all": 4,
+          "n_candidates_features_complete": 4
+        },
+        {
+          "event_id": "EV0193",
+          "event_date": "2024-05-29",
+          "industry": "D44电力、热力生产和供应业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0194",
+          "event_date": "2024-05-30",
+          "industry": "N78公共设施管理业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0195",
+          "event_date": "2024-05-31",
+          "industry": "F52零售业",
+          "n_candidates_all": 7,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0196",
+          "event_date": "2024-06-03",
+          "industry": "C35专用设备制造业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0197",
+          "event_date": "2024-06-05",
+          "industry": "C20木材加工和木、竹、藤、棕、草制品业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0198",
+          "event_date": "2024-06-05",
+          "industry": "D44电力、热力生产和供应业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0199",
+          "event_date": "2024-06-11",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 9,
+          "n_candidates_features_complete": 9
+        },
+        {
+          "event_id": "EV0200",
+          "event_date": "2024-06-11",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 9,
+          "n_candidates_features_complete": 9
+        },
+        {
+          "event_id": "EV0201",
+          "event_date": "2024-06-11",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 14,
+          "n_candidates_features_complete": 14
+        },
+        {
+          "event_id": "EV0202",
+          "event_date": "2024-06-11",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 9,
+          "n_candidates_features_complete": 9
+        },
+        {
+          "event_id": "EV0203",
+          "event_date": "2024-06-12",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 7,
+          "n_candidates_features_complete": 7
+        },
+        {
+          "event_id": "EV0204",
+          "event_date": "2024-06-12",
+          "industry": "A04渔业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0205",
+          "event_date": "2024-06-12",
+          "industry": "A03畜牧业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0206",
+          "event_date": "2024-06-12",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 14,
+          "n_candidates_features_complete": 14
+        },
+        {
+          "event_id": "EV0207",
+          "event_date": "2024-06-13",
+          "industry": "G54道路运输业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0208",
+          "event_date": "2024-06-13",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 9,
+          "n_candidates_features_complete": 9
+        },
+        {
+          "event_id": "EV0209",
+          "event_date": "2024-06-14",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 7,
+          "n_candidates_features_complete": 7
+        },
+        {
+          "event_id": "EV0210",
+          "event_date": "2024-06-18",
+          "industry": "E50建筑装饰、装修和其他建筑业",
+          "n_candidates_all": 6,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0211",
+          "event_date": "2024-06-21",
+          "industry": "C14食品制造业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0212",
+          "event_date": "2024-06-24",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 6,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0213",
+          "event_date": "2024-06-26",
+          "industry": "L72商务服务业",
+          "n_candidates_all": 4,
+          "n_candidates_features_complete": 4
+        },
+        {
+          "event_id": "EV0214",
+          "event_date": "2024-06-26",
+          "industry": "B07石油和天然气开采业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0215",
+          "event_date": "2024-06-26",
+          "industry": "C19皮革、毛皮、羽毛及其制品和制鞋业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0216",
+          "event_date": "2024-06-26",
+          "industry": "C27医药制造业",
+          "n_candidates_all": 9,
+          "n_candidates_features_complete": 9
+        },
+        {
+          "event_id": "EV0217",
+          "event_date": "2024-07-02",
+          "industry": "K70房地产业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0218",
+          "event_date": "2024-07-04",
+          "industry": "C27医药制造业",
+          "n_candidates_all": 8,
+          "n_candidates_features_complete": 8
+        },
+        {
+          "event_id": "EV0219",
+          "event_date": "2024-07-08",
+          "industry": "C15酒、饮料和精制茶制造业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0220",
+          "event_date": "2024-07-10",
+          "industry": "E50建筑装饰、装修和其他建筑业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0221",
+          "event_date": "2024-07-18",
+          "industry": "C31黑色金属冶炼和压延加工业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0222",
+          "event_date": "2024-07-30",
+          "industry": "G55水上运输业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0223",
+          "event_date": "2024-08-20",
+          "industry": "C30非金属矿物制品业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0224",
+          "event_date": "2024-09-10",
+          "industry": "C34通用设备制造业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0225",
+          "event_date": "2024-10-09",
+          "industry": "C38电气机械和器材制造业",
+          "n_candidates_all": 6,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0226",
+          "event_date": "2024-10-29",
+          "industry": "L72商务服务业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0227",
+          "event_date": "2025-03-24",
+          "industry": "D45燃气生产和供应业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0228",
+          "event_date": "2025-04-15",
+          "industry": "C35专用设备制造业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0229",
+          "event_date": "2025-04-18",
+          "industry": "C36汽车制造业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0230",
+          "event_date": "2025-04-21",
+          "industry": "F52零售业",
+          "n_candidates_all": 4,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0231",
+          "event_date": "2025-04-21",
+          "industry": "C36汽车制造业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0232",
+          "event_date": "2025-04-25",
+          "industry": "N79土地管理业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0233",
+          "event_date": "2025-05-06",
+          "industry": "A03畜牧业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0234",
+          "event_date": "2025-05-06",
+          "industry": "C35专用设备制造业",
+          "n_candidates_all": 7,
+          "n_candidates_features_complete": 7
+        },
+        {
+          "event_id": "EV0235",
+          "event_date": "2025-05-06",
+          "industry": "G59装卸搬运和仓储业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0236",
+          "event_date": "2025-05-06",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 20,
+          "n_candidates_features_complete": 20
+        },
+        {
+          "event_id": "EV0237",
+          "event_date": "2025-05-06",
+          "industry": "R87广播、电视、电影和录音制作业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0238",
+          "event_date": "2025-05-06",
+          "industry": "C19皮革、毛皮、羽毛及其制品和制鞋业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0239",
+          "event_date": "2025-05-06",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 6,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0240",
+          "event_date": "2025-05-06",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 20,
+          "n_candidates_features_complete": 20
+        },
+        {
+          "event_id": "EV0241",
+          "event_date": "2025-05-07",
+          "industry": "C27医药制造业",
+          "n_candidates_all": 11,
+          "n_candidates_features_complete": 11
+        },
+        {
+          "event_id": "EV0242",
+          "event_date": "2025-05-13",
+          "industry": "F52零售业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0243",
+          "event_date": "2025-05-20",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0244",
+          "event_date": "2025-05-20",
+          "industry": "D45燃气生产和供应业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0245",
+          "event_date": "2025-05-20",
+          "industry": "E50建筑装饰、装修和其他建筑业",
+          "n_candidates_all": 8,
+          "n_candidates_features_complete": 8
+        },
+        {
+          "event_id": "EV0246",
+          "event_date": "2025-05-20",
+          "industry": "C27医药制造业",
+          "n_candidates_all": 11,
+          "n_candidates_features_complete": 11
+        },
+        {
+          "event_id": "EV0247",
+          "event_date": "2025-05-20",
+          "industry": "C13农副食品加工业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0248",
+          "event_date": "2025-05-22",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0249",
+          "event_date": "2025-05-23",
+          "industry": "C23印刷和记录媒介复制业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0250",
+          "event_date": "2025-05-23",
+          "industry": "E48土木工程建筑业",
+          "n_candidates_all": 7,
+          "n_candidates_features_complete": 7
+        },
+        {
+          "event_id": "EV0251",
+          "event_date": "2025-05-26",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 17,
+          "n_candidates_features_complete": 17
+        },
+        {
+          "event_id": "EV0252",
+          "event_date": "2025-05-29",
+          "industry": "N77生态保护和环境治理业",
+          "n_candidates_all": 4,
+          "n_candidates_features_complete": 4
+        },
+        {
+          "event_id": "EV0253",
+          "event_date": "2025-06-03",
+          "industry": "C17纺织业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0254",
+          "event_date": "2025-06-03",
+          "industry": "C37铁路、船舶、航空航天和其他运输设备制造业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0255",
+          "event_date": "2025-06-04",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 18,
+          "n_candidates_features_complete": 18
+        },
+        {
+          "event_id": "EV0256",
+          "event_date": "2025-06-04",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 17,
+          "n_candidates_features_complete": 17
+        },
+        {
+          "event_id": "EV0257",
+          "event_date": "2025-06-05",
+          "industry": "B09有色金属矿采选业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0258",
+          "event_date": "2025-06-13",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0259",
+          "event_date": "2025-06-16",
+          "industry": "C24文教、工美、体育和娱乐用品制造业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0260",
+          "event_date": "2025-06-17",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 17,
+          "n_candidates_features_complete": 17
+        },
+        {
+          "event_id": "EV0261",
+          "event_date": "2025-06-24",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 16,
+          "n_candidates_features_complete": 16
+        },
+        {
+          "event_id": "EV0262",
+          "event_date": "2025-06-30",
+          "industry": "C38电气机械和器材制造业",
+          "n_candidates_all": 9,
+          "n_candidates_features_complete": 9
+        },
+        {
+          "event_id": "EV0263",
+          "event_date": "2025-06-30",
+          "industry": "C27医药制造业",
+          "n_candidates_all": 10,
+          "n_candidates_features_complete": 10
+        },
+        {
+          "event_id": "EV0264",
+          "event_date": "2025-07-09",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 17,
+          "n_candidates_features_complete": 17
+        },
+        {
+          "event_id": "EV0265",
+          "event_date": "2025-07-09",
+          "industry": "C38电气机械和器材制造业",
+          "n_candidates_all": 9,
+          "n_candidates_features_complete": 9
+        },
+        {
+          "event_id": "EV0266",
+          "event_date": "2025-07-15",
+          "industry": "E48土木工程建筑业",
+          "n_candidates_all": 6,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0267",
+          "event_date": "2025-07-16",
+          "industry": "F51批发业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0268",
+          "event_date": "2025-08-14",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 17,
+          "n_candidates_features_complete": 16
+        },
+        {
+          "event_id": "EV0269",
+          "event_date": "2025-08-14",
+          "industry": "B09有色金属矿采选业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0270",
+          "event_date": "2025-08-27",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 17,
+          "n_candidates_features_complete": 16
+        },
+        {
+          "event_id": "EV0271",
+          "event_date": "2025-10-29",
+          "industry": "G53铁路运输业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0272",
+          "event_date": "2025-11-10",
+          "industry": "I63电信、广播电视和卫星传输服务",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0273",
+          "event_date": "2025-11-12",
+          "industry": "I64互联网和相关服务",
+          "n_candidates_all": 4,
+          "n_candidates_features_complete": 4
+        },
+        {
+          "event_id": "EV0274",
+          "event_date": "2025-12-08",
+          "industry": "C40仪器仪表制造业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0275",
+          "event_date": "2025-12-11",
+          "industry": "I64互联网和相关服务",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0276",
+          "event_date": "2025-12-24",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 15,
+          "n_candidates_features_complete": 15
+        },
+        {
+          "event_id": "EV0277",
+          "event_date": "2026-01-13",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 18,
+          "n_candidates_features_complete": 18
+        },
+        {
+          "event_id": "EV0278",
+          "event_date": "2026-01-14",
+          "industry": "C38电气机械和器材制造业",
+          "n_candidates_all": 8,
+          "n_candidates_features_complete": 8
+        },
+        {
+          "event_id": "EV0279",
+          "event_date": "2026-03-30",
+          "industry": "C40仪器仪表制造业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0280",
+          "event_date": "2026-03-31",
+          "industry": "C35专用设备制造业",
+          "n_candidates_all": 11,
+          "n_candidates_features_complete": 11
+        },
+        {
+          "event_id": "EV0281",
+          "event_date": "2026-04-14",
+          "industry": "J69其他金融业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0282",
+          "event_date": "2026-04-16",
+          "industry": "I64互联网和相关服务",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0283",
+          "event_date": "2026-04-20",
+          "industry": "L72商务服务业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0284",
+          "event_date": "2026-04-20",
+          "industry": "C37铁路、船舶、航空航天和其他运输设备制造业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0285",
+          "event_date": "2026-04-21",
+          "industry": "E48土木工程建筑业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0286",
+          "event_date": "2026-04-21",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 16,
+          "n_candidates_features_complete": 16
+        },
+        {
+          "event_id": "EV0287",
+          "event_date": "2026-04-30",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 18,
+          "n_candidates_features_complete": 18
+        },
+        {
+          "event_id": "EV0288",
+          "event_date": "2026-05-06",
+          "industry": "C37铁路、船舶、航空航天和其他运输设备制造业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0289",
+          "event_date": "2026-05-06",
+          "industry": "C30非金属矿物制品业",
+          "n_candidates_all": 4,
+          "n_candidates_features_complete": 4
+        },
+        {
+          "event_id": "EV0290",
+          "event_date": "2026-05-13",
+          "industry": "C27医药制造业",
+          "n_candidates_all": 15,
+          "n_candidates_features_complete": 15
+        },
+        {
+          "event_id": "EV0291",
+          "event_date": "2026-05-13",
+          "industry": "C13农副食品加工业",
+          "n_candidates_all": 6,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0292",
+          "event_date": "2026-05-13",
+          "industry": "C35专用设备制造业",
+          "n_candidates_all": 17,
+          "n_candidates_features_complete": 17
+        },
+        {
+          "event_id": "EV0293",
+          "event_date": "2026-05-14",
+          "industry": "N77生态保护和环境治理业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0294",
+          "event_date": "2026-05-18",
+          "industry": "N78公共设施管理业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0295",
+          "event_date": "2026-05-20",
+          "industry": "C27医药制造业",
+          "n_candidates_all": 14,
+          "n_candidates_features_complete": 14
+        },
+        {
+          "event_id": "EV0296",
+          "event_date": "2026-05-20",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 20,
+          "n_candidates_features_complete": 20
+        },
+        {
+          "event_id": "EV0297",
+          "event_date": "2026-05-20",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 21,
+          "n_candidates_features_complete": 21
+        },
+        {
+          "event_id": "EV0298",
+          "event_date": "2026-05-20",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 20,
+          "n_candidates_features_complete": 20
+        },
+        {
+          "event_id": "EV0299",
+          "event_date": "2026-05-21",
+          "industry": "K70房地产业",
+          "n_candidates_all": 6,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0300",
+          "event_date": "2026-05-21",
+          "industry": "E50建筑装饰、装修和其他建筑业",
+          "n_candidates_all": 7,
+          "n_candidates_features_complete": 7
+        },
+        {
+          "event_id": "EV0301",
+          "event_date": "2026-05-25",
+          "industry": "C27医药制造业",
+          "n_candidates_all": 14,
+          "n_candidates_features_complete": 14
+        },
+        {
+          "event_id": "EV0302",
+          "event_date": "2026-05-28",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 20,
+          "n_candidates_features_complete": 20
+        },
+        {
+          "event_id": "EV0303",
+          "event_date": "2026-06-01",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 9,
+          "n_candidates_features_complete": 9
+        },
+        {
+          "event_id": "EV0304",
+          "event_date": "2026-06-02",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 19,
+          "n_candidates_features_complete": 19
+        },
+        {
+          "event_id": "EV0305",
+          "event_date": "2026-06-02",
+          "industry": "R87广播、电视、电影和录音制作业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0306",
+          "event_date": "2026-06-03",
+          "industry": "K70房地产业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0307",
+          "event_date": "2026-06-03",
+          "industry": "K70房地产业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0308",
+          "event_date": "2026-06-03",
+          "industry": "E48土木工程建筑业",
+          "n_candidates_all": 8,
+          "n_candidates_features_complete": 8
+        },
+        {
+          "event_id": "EV0309",
+          "event_date": "2026-06-03",
+          "industry": "C13农副食品加工业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0310",
+          "event_date": "2026-06-09",
+          "industry": "I64互联网和相关服务",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0311",
+          "event_date": "2026-06-11",
+          "industry": "P83教育",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0312",
+          "event_date": "2026-06-11",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 9,
+          "n_candidates_features_complete": 9
+        },
+        {
+          "event_id": "EV0313",
+          "event_date": "2026-06-12",
+          "industry": "M75科技推广和应用服务业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0314",
+          "event_date": "2026-06-12",
+          "industry": "C27医药制造业",
+          "n_candidates_all": 15,
+          "n_candidates_features_complete": 15
+        },
+        {
+          "event_id": "EV0315",
+          "event_date": "2026-06-12",
+          "industry": "C38电气机械和器材制造业",
+          "n_candidates_all": 10,
+          "n_candidates_features_complete": 10
+        },
+        {
+          "event_id": "EV0316",
+          "event_date": "2026-06-15",
+          "industry": "C40仪器仪表制造业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0317",
+          "event_date": "2026-06-15",
+          "industry": "C34通用设备制造业",
+          "n_candidates_all": 9,
+          "n_candidates_features_complete": 9
+        },
+        {
+          "event_id": "EV0318",
+          "event_date": "2026-06-16",
+          "industry": "C15酒、饮料和精制茶制造业",
+          "n_candidates_all": 4,
+          "n_candidates_features_complete": 4
+        },
+        {
+          "event_id": "EV0319",
+          "event_date": "2026-06-16",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 9,
+          "n_candidates_features_complete": 9
+        },
+        {
+          "event_id": "EV0320",
+          "event_date": "2026-06-16",
+          "industry": "E50建筑装饰、装修和其他建筑业",
+          "n_candidates_all": 7,
+          "n_candidates_features_complete": 7
+        },
+        {
+          "event_id": "EV0321",
+          "event_date": "2026-06-16",
+          "industry": "C37铁路、船舶、航空航天和其他运输设备制造业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0322",
+          "event_date": "2026-06-16",
+          "industry": "G54道路运输业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0323",
+          "event_date": "2026-06-18",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 9,
+          "n_candidates_features_complete": 9
+        },
+        {
+          "event_id": "EV0324",
+          "event_date": "2026-06-22",
+          "industry": "C38电气机械和器材制造业",
+          "n_candidates_all": 9,
+          "n_candidates_features_complete": 9
+        },
+        {
+          "event_id": "EV0325",
+          "event_date": "2026-06-22",
+          "industry": "C18纺织服装、服饰业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0326",
+          "event_date": "2026-06-22",
+          "industry": "C35专用设备制造业",
+          "n_candidates_all": 16,
+          "n_candidates_features_complete": 16
+        },
+        {
+          "event_id": "EV0327",
+          "event_date": "2026-06-22",
+          "industry": "A03畜牧业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0328",
+          "event_date": "2026-06-23",
+          "industry": "B07石油和天然气开采业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0329",
+          "event_date": "2026-06-26",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 20,
+          "n_candidates_features_complete": 20
+        },
+        {
+          "event_id": "EV0330",
+          "event_date": "2026-06-26",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 20,
+          "n_candidates_features_complete": 20
+        },
+        {
+          "event_id": "EV0331",
+          "event_date": "2026-06-29",
+          "industry": "C13农副食品加工业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0332",
+          "event_date": "2026-07-01",
+          "industry": "I64互联网和相关服务",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0333",
+          "event_date": "2026-07-01",
+          "industry": "C21家具制造业",
+          "n_candidates_all": 1,
+          "n_candidates_features_complete": 1
+        },
+        {
+          "event_id": "EV0334",
+          "event_date": "2026-07-01",
+          "industry": "C29橡胶和塑料制品业",
+          "n_candidates_all": 3,
+          "n_candidates_features_complete": 3
+        },
+        {
+          "event_id": "EV0335",
+          "event_date": "2026-07-02",
+          "industry": "C34通用设备制造业",
+          "n_candidates_all": 9,
+          "n_candidates_features_complete": 9
+        },
+        {
+          "event_id": "EV0336",
+          "event_date": "2026-07-02",
+          "industry": "K70房地产业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0337",
+          "event_date": "2026-07-02",
+          "industry": "I63电信、广播电视和卫星传输服务",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0338",
+          "event_date": "2026-07-14",
+          "industry": "C38电气机械和器材制造业",
+          "n_candidates_all": 8,
+          "n_candidates_features_complete": 8
+        },
+        {
+          "event_id": "EV0339",
+          "event_date": "2026-07-20",
+          "industry": "C18纺织服装、服饰业",
+          "n_candidates_all": 5,
+          "n_candidates_features_complete": 5
+        },
+        {
+          "event_id": "EV0340",
+          "event_date": "2026-07-20",
+          "industry": "E50建筑装饰、装修和其他建筑业",
+          "n_candidates_all": 6,
+          "n_candidates_features_complete": 6
+        },
+        {
+          "event_id": "EV0341",
+          "event_date": "2026-07-23",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 19,
+          "n_candidates_features_complete": 19
+        },
+        {
+          "event_id": "EV0342",
+          "event_date": "2026-07-30",
+          "industry": "M74专业技术服务业",
+          "n_candidates_all": 2,
+          "n_candidates_features_complete": 2
+        },
+        {
+          "event_id": "EV0343",
+          "event_date": "2026-08-05",
+          "industry": "C39计算机、通信和其他电子设备制造业",
+          "n_candidates_all": 19,
+          "n_candidates_features_complete": 19
+        },
+        {
+          "event_id": "EV0344",
+          "event_date": "2026-08-05",
+          "industry": "I65软件和信息技术服务业",
+          "n_candidates_all": 20,
+          "n_candidates_features_complete": 20
+        },
+        {
+          "event_id": "EV0345",
+          "event_date": "2026-08-07",
+          "industry": "C38电气机械和器材制造业",
+          "n_candidates_all": 7,
+          "n_candidates_features_complete": 7
+        },
+        {
+          "event_id": "EV0346",
+          "event_date": "2026-08-13",
+          "industry": "C35专用设备制造业",
+          "n_candidates_all": 16,
+          "n_candidates_features_complete": 16
+        },
+        {
+          "event_id": "EV0347",
+          "event_date": "2026-08-26",
+          "industry": "C26化学原料和化学制品制造业",
+          "n_candidates_all": 9,
+          "n_candidates_features_complete": 9
+        },
+        {
+          "event_id": "EV0348",
+          "event_date": "2026-08-26",
+          "industry": "C38电气机械和器材制造业",
+          "n_candidates_all": 7,
+          "n_candidates_features_complete": 7
+        },
+        {
+          "event_id": "EV0349",
+          "event_date": "2026-08-31",
+          "industry": "C42废弃资源综合利用业",
+          "n_candidates_all": 0,
+          "n_candidates_features_complete": 0
+        },
+        {
+          "event_id": "EV0350",
+          "event_date": "2026-08-31",
+          "industry": "E48土木工程建筑业",
+          "n_candidates_all": 6,
+          "n_candidates_features_complete": 6
+        }
+      ]
+    }
+  },
+  "files": {
+    "matched": "matched_exit_st.csv",
+    "balance": "balance_exit_st.csv",
+    "unmatched": "unmatched_exit_st.csv"
+  },
+  "notes": [
+    "全部 350 个摘帽事件的 T-1 均为 tradable=false（停牌）；T 是停牌后复牌且首个非 ST 可交易日（不是公告日）。停牌日 pe_ttm/pb_mrq 缺失，且按事件前特征口径不得使用事件日 T 数据，因此 PE_TTM/PB_MRQ 取 T 之前最近一次非缺失值（通常为 T-2 或更早的最后可交易日），log_mktcap 取 T 之前最近一次非缺失总市值。",
+    "摘帽事件与戴帽事件定义完全对称（is_st 由 true 变为 false 的首日）；事件日 T 是复牌且首个非 ST 可交易日，T-1 全为停牌；事件前特征只使用 T-1 及之前的数据。",
+    "价格特征窗口按 prices 日频行取：ret_60/vol_60 为 [T-60, T-1] 的 60 行，turnover_20 为 [T-20, T-1] 的 20 行；停牌日收益记 0、换手记 0。",
+    "0 个事件日 total_market_cap 缺失的事件按不插补口径直接剔除；另有 0 个事件因事件前 6 特征缺失（如 turnover_20 窗口内无有效值）剔除；合计剔除 0 个，eligible=350。",
+    "对照候选要求事件日 is_st=true、tradable=true、事件日前 >=250 个价格观测、6 个事件前特征完整、且不是事件公司自身。strict 主版本还要求 [T,T+20] 的 21 个观测内始终 is_st=true；对照不要求事件后有 60 个观测；跨事件允许复用。",
+    "PS 为条件 Logit（事件层固定效应）的线性指数 ps_logit 及 sigmoid 变换 ps；匹配仅在同一事件层（同事件日、同行业）内比较，ps 的绝对水平不跨事件解释。",
+    "匹配允许跨事件复用对照（with replacement）；同一事件内对照不重复。卡尺内不足 3 个对照的事件保留可得对照（部分匹配），一个都没有的事件列入 unmatched_exit_st.csv。",
+    "eligible 事件中候选对照<3 的为 EV0002, EV0005, EV0014, EV0017, EV0019, EV0020, EV0027, EV0030, EV0034, EV0042, EV0044, EV0045, EV0048, EV0049, EV0051, EV0052, EV0058, EV0063, EV0064, EV0068, EV0071, EV0075, EV0077, EV0080, EV0085, EV0087, EV0088, EV0091, EV0093, EV0095, EV0096, EV0099, EV0100, EV0102, EV0108, EV0112, EV0113, EV0114, EV0116, EV0119, EV0120, EV0123, EV0124, EV0128, EV0129, EV0131, EV0132, EV0133, EV0136, EV0137, EV0139, EV0140, EV0143, EV0146, EV0147, EV0151, EV0153, EV0157, EV0164, EV0165, EV0167, EV0168, EV0171, EV0172, EV0174, EV0177, EV0180, EV0183, EV0184, EV0186, EV0187, EV0190, EV0191, EV0193, EV0194, EV0196, EV0197, EV0198, EV0204, EV0205, EV0207, EV0211, EV0214, EV0215, EV0217, EV0219, EV0221, EV0222, EV0223, EV0224, EV0227, EV0228, EV0229, EV0231, EV0232, EV0233, EV0235, EV0237, EV0238, EV0244, EV0249, EV0253, EV0257, EV0259, EV0269, EV0271, EV0272, EV0274, EV0279, EV0281, EV0282, EV0283, EV0284, EV0293, EV0294, EV0305, EV0310, EV0313, EV0316, EV0321, EV0322, EV0327, EV0328, EV0332, EV0333, EV0337, EV0342, EV0349；候选=0 的为 EV0017, EV0027, EV0034, EV0052, EV0064, EV0075, EV0085, EV0087, EV0095, EV0096, EV0099, EV0100, EV0102, EV0132, EV0136, EV0137, EV0139, EV0143, EV0164, EV0165, EV0177, EV0186, EV0187, EV0191, EV0193, EV0194, EV0197, EV0198, EV0204, EV0207, EV0221, EV0232, EV0235, EV0249, EV0253, EV0259, EV0269, EV0271, EV0281, EV0313, EV0327, EV0337, EV0349（均基于同事件日/同行业/事件日仍 ST 可交易/事件前>=250 观测候选）。为保持 DID 事件时间对齐，未启用跨年放宽匹配。",
+    "balance_exit_st.csv 中 smd_before/smd_after 基于原始（未 winsorize）特征、未加权、样本方差；winsorize 仅用于条件 Logit 估计，其对应 SMD 以 *_winsor 列附加给出。",
+    "matched_exit_st.csv 为长表：每个匹配事件 = 1 行 treated（is_treated=1, match_rank=0）+ k 行对照（is_treated=0, match_rank=1..k，按 ps_distance 升序）；match_id 唯一标识一个事件匹配集，match_id 与 event_id 一一对应。若做事件层等权分析，可在事件内给对照 1/k 权重。",
+    "matched_exit_st.csv 的列与 matched.csv 完全相同（MATCHED_COLUMNS），可直接由 did_estimate.py 的 load_data 读取；事件日/对照规则与 t2 对称。",
+    "still_st_control_feasibility 同时报告 event_day_still_st（事件日仍 ST）与 strict_window_still_st（[T,T+20] 内始终仍 ST）两种口径的全候选与 6 特征完整候选；主 matched_exit_st 使用 candidate_mode=strict 的 features_complete 候选。strict 特征完整候选 2023 个、覆盖 307 个事件（其中 222 个事件>=3 个）；event-day 特征完整候选 2179 个、覆盖 308 个事件。",
+    "匹配后原始 SMD 最大绝对值 max|smd_after|=0.133593（目标 <0.1，未达标；逐变量 pass_abs_smd_after_lt_0.1 见 balance_exit_st.csv）；winsorize 辅助 SMD 最大绝对值为 0.136655，仅作诊断，不作为本轮匹配目标。"
+  ]
+}
