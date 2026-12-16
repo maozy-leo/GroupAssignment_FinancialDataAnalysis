@@ -1,0 +1,24 @@
+{
+  "topic": "C",
+  "fast_grid": [
+    5,
+    10,
+    20,
+    30,
+    40
+  ],
+  "slow_grid": [
+    60,
+    90,
+    120,
+    180,
+    240
+  ],
+  "n_pairs": 25,
+  "best_is_pair": {
+    "fast": 40,
+    "slow": 120
+  },
+  "best_is_sharpe": 0.7619409345317121,
+  "best_is_pair_oos_sharpe": -2.097170187258833
+}

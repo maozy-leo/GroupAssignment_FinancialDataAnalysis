@@ -1,0 +1,44 @@
+{
+  "topic": "C",
+  "date": "2026-10-26",
+  "proba_up": 0.5581358336103849,
+  "metrics": {
+    "auc": 0.6258178933562224,
+    "auc_std": 0.08373324272947204,
+    "f1": 0.48856224426263123,
+    "f1_std": 0.20916914992040758,
+    "accuracy": 0.4784810126582279,
+    "base_rate": 0.5107033639143731,
+    "baseline_accuracy": 0.5107033639143731,
+    "baseline_f1": 0.6761133603238866,
+    "n_samples": 654,
+    "n_folds": 5,
+    "n_skipped": 0,
+    "latest_proba_up": 0.5581358336103849
+  },
+  "params": {
+    "symbol": "510050.SH",
+    "start": "2024-01-02",
+    "end": "2026-10-26",
+    "horizon": 5,
+    "min_train": 250,
+    "n_splits": 5,
+    "l2": 1.0,
+    "features": [
+      "ret_1",
+      "ret_5",
+      "ret_20",
+      "vol_20",
+      "ma_dev_20",
+      "vol_ratio_20"
+    ],
+    "label": "未来 5 日收益 > 0 记为 1",
+    "model": "L2 逻辑回归（numpy IRLS/Newton，确定性）",
+    "cv": "expanding walk-forward，purge gap=horizon",
+    "test_block_rows": 79,
+    "latest_date": "2026-10-26",
+    "data_source": "C:\\Users\\Administrator\\Desktop\\C_Analysis\\c_analysis\\data\\price_510050.csv",
+    "data_state": "真实（课程真实数据快照；50ETF 前复权日线，2024-01-02~2026-10-26）"
+  },
+  "conclusion": "510050.SH 在 2024-01-02~2026-10-26 上以未来 5 日涨跌为标签，用 5 折扩展窗口 walk-forward（每折训练/测试之间留 purge gap=5 天）评估：AUC=0.626±0.084，F1=0.489，准确率=0.478；基准（永远猜多数类）准确率=0.511、全猜涨 F1=0.676，上涨样本占比=0.511。AUC 显示出一定预测力，但仍需更多独立样本、交易成本和稳健性检验。 但以 0.5 为阈值时 F1/准确率未超过简单基准，说明当前概率校准/阈值不可直接作为交易信号。 截至 2026-10-26，用全部有标签样本重训的模型给出未来 5 日上涨概率 55.8%（该最新预测未经样本外验证）。"
+}

@@ -1,0 +1,39 @@
+{
+  "topic": "C",
+  "symbol": "510050.SH",
+  "name": "华夏上证50ETF（50ETF）",
+  "data_state": "真实（课程真实数据快照，前复权日线）",
+  "source": "课程作业数据 hw3_data/etf_510050_daily.csv（附 source_README.md）",
+  "raw_file": "data/etf_510050_daily.csv",
+  "clean_file": "data/price_510050.csv",
+  "rows": 679,
+  "date_start": "2024-01-02",
+  "date_end": "2026-10-26",
+  "fields": [
+    "date",
+    "symbol",
+    "open",
+    "high",
+    "low",
+    "close",
+    "adj_close",
+    "volume",
+    "amount",
+    "tradable",
+    "topic"
+  ],
+  "null_counts": {
+    "date": 0,
+    "symbol": 0,
+    "open": 0,
+    "high": 0,
+    "low": 0,
+    "close": 0,
+    "adj_close": 0,
+    "volume": 0,
+    "amount": 0,
+    "tradable": 0,
+    "topic": 0
+  },
+  "note": "ETF 日线为前复权行情，adj_close=close；20/120 双均线与 5 日方向 ML 均使用该数据。"
+}
