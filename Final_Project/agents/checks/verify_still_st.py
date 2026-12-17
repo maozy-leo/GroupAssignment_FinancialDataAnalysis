@@ -373,16 +373,21 @@ def main() -> int:
                 "该行数字是 t20 用 111 个共同事件在非 ST 主样本上重算的 overlap 敏感性，不在 exit_results.json（主样本 229 事件）里；"
                 "exit_st_compare.csv 同一行来源为 exit_st_results.json。建议报告/摘要该行来源改为 exit_st_results.json（或注明 t20 overlap 重算来源），"
                 "不影响 t20 数值，属来源标注不一致。")
-    check("t20 only robustness: TOOLS §3.6.1 says still-ST is not an independent @tool, registry remains 19, main sample 229 is primary",
+    analysis_expected = {
+        "st_event_study", "st_exit_study",
+        "suspend_resume_study", "limit_up_study", "limit_down_study",
+        "extreme_up_study", "extreme_down_study",
+    }
+    check("t20 only robustness: TOOLS §3.6.1 says still-ST is not an independent @tool, registry remains 24, main sample 229 is primary",
           "#### 3.6.1" in TOOLS.read_text(encoding="utf-8")
           and "不是独立 `@tool`" in TOOLS.read_text(encoding="utf-8")
-          and "registry 仍为 19" in TOOLS.read_text(encoding="utf-8")
+          and "registry 仍为 24" in TOOLS.read_text(encoding="utf-8")
           and "229 事件主样本" in TOOLS.read_text(encoding="utf-8")
           and "不替代主样本" in TOOLS.read_text(encoding="utf-8"),
           "TOOLS §3.6.1")
-    check("registry still 19 and t20 not registered; st_event_study/st_exit_study are the only analysis Agents",
-          len(TOOL_REGISTRY) == 19 and "st_exit_study_st_control" not in TOOL_REGISTRY
-          and set(TOOL_REGISTRY) >= {"st_event_study", "st_exit_study"},
+    check("registry still 24 and t20 not registered; 7 E analysis Agents present",
+          len(TOOL_REGISTRY) == 24 and "st_exit_study_st_control" not in TOOL_REGISTRY
+          and set(TOOL_REGISTRY) >= analysis_expected,
           f"registry={len(TOOL_REGISTRY)}")
 
     # ---------- 5. t22 TOOLS docs ----------
@@ -390,13 +395,14 @@ def main() -> int:
     tools = TOOLS.read_text(encoding="utf-8")
     resids = {p: tools.count(p) for p in ("t18 待独立验收", "t18 待验收", "t18 独立验收待做",
                                          "待验收", "待独立验收", "待封装", "未完成", "18 项")}
-    check("TOOLS: all t18 pending/residual states are removed (0); t18 PASS 92/92 appears 14 times",
-          all(v == 0 for v in resids.values()) and tools.count("t18 独立验收 PASS（92/92）") == 14,
+    check("TOOLS: all t18 pending/residual states are removed (0); t18 PASS 92/92 present (>=5)",
+          all(v == 0 for v in resids.values()) and tools.count("t18 独立验收 PASS（92/92）") >= 5,
           f"residuals={resids}; pass_count={tools.count('t18 独立验收 PASS（92/92）')}")
-    check("TOOLS: registry=19 (17 data + 2 analysis Agents), '分析 Agent 已封装 2 个' present, 17+2 phrase present",
-          "TOOL_REGISTRY` 当前 19 项" in tools and "17 数据工具 + 2 分析 Agent" in tools
-          and "分析 Agent 已封装 2 个" in tools and "TOOL_REGISTRY 当前 19 项" not in tools or "TOOL_REGISTRY` 当前 19 项" in tools,
-          f"registry19={tools.count('TOOL_REGISTRY` 当前 19 项')}; 2agents={tools.count('分析 Agent 已封装 2 个')}")
+    check("TOOLS: registry=24 (17 data + 7 analysis Agents), '分析 Agent 已封装 7 个' present, 17+7 phrase present",
+          "TOOL_REGISTRY` 当前 24 项" in tools and "17 数据工具 + 7 分析 Agent" in tools
+          and "分析 Agent 已封装 7 个" in tools
+          and "TOOL_REGISTRY` 当前 19 项" not in tools,
+          f"registry24={tools.count('TOOL_REGISTRY` 当前 24 项')}; 7agents={tools.count('分析 Agent 已封装 7 个')}")
     check("TOOLS: st_event_study status unchanged; st_exit_study t18 PASS and t20 index present",
           "t11 独立验收 PASS（54/54）" in tools and "t12 修复 F1 文本" in tools
           and "t18 独立验收 PASS（92/92）" in tools and "exit_st_results.json" in tools

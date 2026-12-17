@@ -35,6 +35,14 @@ from .data_agent import (  # noqa: F401
 )
 from . import analysis_agents  # noqa: F401
 from .analysis_agents import st_event_study, st_exit_study  # noqa: F401
+from . import analysis_agents_extra  # noqa: F401
+from .analysis_agents_extra import (  # noqa: F401
+    extreme_down_study,
+    extreme_up_study,
+    limit_down_study,
+    limit_up_study,
+    suspend_resume_study,
+)
 
 __all__ = [
     "TOOL_REGISTRY",
@@ -42,8 +50,14 @@ __all__ = [
     "PROJECT_ROOT",
     "data_agent",
     "analysis_agents",
+    "analysis_agents_extra",
     "st_event_study",
     "st_exit_study",
+    "suspend_resume_study",
+    "limit_up_study",
+    "limit_down_study",
+    "extreme_up_study",
+    "extreme_down_study",
     "get_data_status",
     "get_trading_calendar",
     "query_sql",

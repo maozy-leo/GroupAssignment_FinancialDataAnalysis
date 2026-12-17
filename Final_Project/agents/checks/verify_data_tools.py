@@ -343,7 +343,7 @@ BAD_GROUPS = {
         ("build_st_events", {"min_pre": -1}),
         ("get_forward_returns", {"symbols": "300325.SZ", "signal_date": "2021-01-29", "horizons": [0]}),
         ("get_event_features", {"events": [{"symbol": "300325.SZ"}]}),
-        ("search_symbols", {"keyword": "茅台"}),
+        ("search_symbols", {"keyword": ""}),
         ("asof_lookup", {"symbols": "300325.SZ", "as_of": "2021-02-02", "table": "nope"}),
     ],
     "query_sql DDL/DML/write guards": [
@@ -726,12 +726,14 @@ def section_numerics() -> None:
     st_rows = q1("SELECT COUNT(*) FROM prices WHERE is_st IS TRUE")
     st_syms = q1("SELECT COUNT(DISTINCT symbol) FROM prices WHERE is_st IS TRUE")
     untr = q1("SELECT COUNT(*) FROM prices WHERE tradable IS FALSE")
+    tabs = [r[0] for r in CON.execute("SHOW TABLES").fetchall()]
+    has_stock_names = "stock_names" in tabs
     exp = {
         "tables.prices": n_price, "tables.fundamentals": n_fund,
         "date_range.start": dmin.isoformat(), "date_range.end": dmax.isoformat(),
         "n_trading_dates": nd, "n_symbols": ns, "n_industries": n_ind,
         "industry_missing_pct": round(100.0 * n_null_ind / n_fund, 2),
-        "boards": boards, "has_stock_names": False,
+        "boards": boards, "has_stock_names": has_stock_names,
         "st.n_st_rows": st_rows, "st.n_st_symbols": st_syms, "st.n_untradable_rows": untr,
     }
     mism = []
@@ -749,6 +751,32 @@ def section_numerics() -> None:
     tabs = [r[0] for r in CON.execute("SHOW TABLES").fetchall()]
     check("get_data_status: has_stock_names matches actual SHOW TABLES", o.get("has_stock_names") == ("stock_names" in tabs),
           f"tables={tabs} has_stock_names={o.get('has_stock_names')}")
+    if has_stock_names:
+        n_sn, n_sn_missing = CON.execute(
+            "SELECT COUNT(*), COUNT(*) FILTER (WHERE stock_name IS NULL OR TRIM(stock_name) = '') FROM stock_names"
+        ).fetchone()
+        n_sn_syms = CON.execute(
+            "SELECT COUNT(DISTINCT p.symbol) FROM prices p JOIN stock_names n ON n.symbol = p.symbol "
+            "WHERE TRIM(COALESCE(n.stock_name, '')) <> ''"
+        ).fetchone()[0]
+        cov = round(100.0 * int(n_sn_syms) / int(ns), 2) if ns else None
+        got = {
+            "tables.stock_names": o.get("tables", {}).get("stock_names"),
+            "n_stock_names": o.get("n_stock_names"),
+            "n_stock_names_missing": o.get("n_stock_names_missing"),
+            "n_symbols_with_stock_name": o.get("n_symbols_with_stock_name"),
+            "stock_name_coverage_pct": o.get("stock_name_coverage_pct"),
+        }
+        want = {
+            "tables.stock_names": int(n_sn),
+            "n_stock_names": int(n_sn),
+            "n_stock_names_missing": int(n_sn_missing),
+            "n_symbols_with_stock_name": int(n_sn_syms),
+            "stock_name_coverage_pct": cov,
+        }
+        check("get_data_status: stock_names table count/missing/covered price symbols/coverage match independent SQL",
+              got == want and "stock_names" in o.get("note", ""),
+              f"got={got} want={want}")
 
     # ---- build_st_events ----
     raw = indep_raw_events()
@@ -1282,8 +1310,9 @@ def section_numerics() -> None:
 
     o = TYP["search_symbols"]["obj"]
     m = o.get("matches", [{}])[0] if o.get("matches") else {}
-    check("search_symbols: keyword 300325 -> 1 match with correct exchange/board/row count/ST ever",
-          o.get("n_matches") == 1 and m.get("symbol") == "300325.SZ" and m.get("exchange") == "SZ"
+    check("search_symbols: keyword 300325 -> 1 match with correct stock_name/exchange/board/row count/ST ever",
+          o.get("n_matches") == 1 and m.get("symbol") == "300325.SZ" and m.get("stock_name") == "德威退"
+          and m.get("exchange") == "SZ"
           and m.get("board") == "chinext" and m.get("n_rows") == 600 and m.get("is_st_ever") is True
           and m.get("first_date") == "2020-01-02" and m.get("last_date") == "2022-06-27",
           f"match={m} n_total={o.get('n_matches_total')}")
@@ -1299,10 +1328,19 @@ def section_numerics() -> None:
         params2 = [kw] + ([f"%.{ex}"] if ex else []) + [lim]
         exp_syms = [x[0] for x in CON.execute(sql2, params2).fetchall()]
         got_syms = [x["symbol"] for x in oo.get("matches", [])]
-        check(f"search_symbols: keyword={kw} exchange={ex} limit={lim} total={total} + ordered matches",
+        check(f"search_symbols: keyword={kw} exchange={ex} limit={lim} total={total} + ordered matches + stock_name on all",
               r["ok"] and oo.get("n_matches_total") == total and oo.get("n_matches") == len(got_syms) and got_syms == exp_syms
-              and oo.get("truncated") == (total > lim),
+              and oo.get("truncated") == (total > lim)
+              and all(isinstance(x.get("stock_name"), str) and x["stock_name"] for x in oo.get("matches", [])),
               f"total_tool={oo.get('n_matches_total')} total_ind={total} n={oo.get('n_matches')} first={got_syms[:3]}")
+    r = call_tool("search_symbols", keyword="茅台")
+    oo = r["obj"] if r["ok"] else {}
+    mm = oo.get("matches", [{}])[0] if oo.get("matches") else {}
+    check("search_symbols: Chinese stock-name '茅台' -> exactly 600519.SH 贵州茅台 with stock_name field",
+          r["ok"] and oo.get("n_matches") == 1 and oo.get("n_matches_total") == 1
+          and mm.get("symbol") == "600519.SH" and mm.get("stock_name") == "贵州茅台"
+          and mm.get("exchange") == "SH" and mm.get("board") == "main_sh",
+          f"match={mm} n={oo.get('n_matches')} total={oo.get('n_matches_total')}")
     o = TYP["query_sql"]["obj"]
     n_st = q1("SELECT COUNT(*) FROM prices WHERE is_st IS TRUE")
     check("query_sql: COUNT(*) WHERE is_st IS TRUE = 280,058 matches independent SQL",
@@ -1388,9 +1426,9 @@ def section_numerics() -> None:
     """).iloc[0]
     runs_full = qdf("""
         WITH x AS (SELECT symbol, date, tradable, LAG(tradable) OVER (PARTITION BY symbol ORDER BY date) p FROM prices),
-        y AS (SELECT *, CASE WHEN NOT tradable AND (p IS NULL OR p IS TRUE) THEN 1 ELSE 0 END start FROM x),
-        z AS (SELECT symbol, date, tradable, start,
-                     SUM(start) OVER (PARTITION BY symbol ORDER BY date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) grp FROM y),
+        y AS (SELECT *, CASE WHEN NOT tradable AND (p IS NULL OR p IS TRUE) THEN 1 ELSE 0 END run_start FROM x),
+        z AS (SELECT symbol, date, tradable, run_start,
+                     SUM(run_start) OVER (PARTITION BY symbol ORDER BY date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) grp FROM y),
         r AS (SELECT symbol, grp, MIN(date) d0, MAX(date) d1, COUNT(*) len FROM z WHERE NOT tradable AND grp > 0 GROUP BY 1, 2)
         SELECT COUNT(*) n, COALESCE(MAX(len), 0) mx FROM r
     """).iloc[0]
@@ -1430,8 +1468,8 @@ def section_numerics() -> None:
     """)
     s_runs = qdf(f"""
         WITH x AS (SELECT symbol,date,tradable,LAG(tradable) OVER (PARTITION BY symbol ORDER BY date) p FROM prices WHERE symbol IN {SY}),
-        y AS (SELECT *, CASE WHEN NOT tradable AND (p IS NULL OR p IS TRUE) THEN 1 ELSE 0 END start FROM x),
-        z AS (SELECT symbol,date,tradable,start,SUM(start) OVER (PARTITION BY symbol ORDER BY date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) grp FROM y),
+        y AS (SELECT *, CASE WHEN NOT tradable AND (p IS NULL OR p IS TRUE) THEN 1 ELSE 0 END run_start FROM x),
+        z AS (SELECT symbol,date,tradable,run_start,SUM(run_start) OVER (PARTITION BY symbol ORDER BY date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) grp FROM y),
         rr AS (SELECT symbol,grp,MIN(date) d0,MAX(date) d1,COUNT(*) len FROM z WHERE NOT tradable AND grp>0 GROUP BY 1,2)
         SELECT symbol,d0,d1,len FROM rr WHERE d1 >= DATE '2021-01-01' AND d0 <= DATE '2024-12-31' ORDER BY len DESC, symbol
     """)

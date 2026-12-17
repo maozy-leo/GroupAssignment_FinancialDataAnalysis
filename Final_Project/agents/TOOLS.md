@@ -1,6 +1,6 @@
 # TOOLS.md — 数据工具、分析 Agent 与契约（E 选题）
 
-> **定位**：本文件是 `Final_Project/agents/` 的设计与契约文档。t7 已按本文件实现数据工具库；t8 已独立验收 84/84 通过；t10/t11/t12 已完成 `st_event_study` 的封装、独立验收与 F1 文本修复；t17 已封装第二个 E 分析 Agent `st_exit_study`（摘帽，t16 结果），t18 独立验收 PASS（92/92）。状态列会明确标出“已实现 / 待实现”。
+> **定位**：本文件是 `Final_Project/agents/` 的设计与契约文档。t7 已按本文件实现数据工具库；t8 已独立验收 84/84 通过；t10/t11/t12 已完成 `st_event_study` 的封装、独立验收与 F1 文本修复；t17 已封装第二个 E 分析 Agent `st_exit_study`（摘帽，t16 结果），t18 独立验收 PASS（92/92）；t38 已封装 5 个补充事件分析 Agent（`suspend_resume_study`、`limit_up_study`、`limit_down_study`、`extreme_up_study`、`extreme_down_study`，见 §3.6.2），`TOOL_REGISTRY` 为 24 项（17 数据工具 + 7 分析 Agent）。状态列会明确标出“已实现 / 待实现”。
 >
 > **数据**：工作区根 `market.duckdb`（只读）；真实市场数据（本地缓存，非模拟）。核验时点：2026-12-15；数据截止 2026-12-11。
 >
@@ -16,9 +16,9 @@
 
 | 项 | 值 | 备注 |
 |---|---|---|
-| 数据库 | `market.duckdb`（工作区根目录），只读 | 优先级见 §4.3；项目 `database/` 下 README 提到的 `stock_names` **实际不存在** |
-| 表 | `prices`、`fundamentals` | 无第三张表；当前库无 `stock_names`、无解禁/公告/上市日期表 |
-| 行数 | 每表 **8,048,582** 行 | 两表主键均为 `(date, symbol)`，重复主键 **0** |
+| 数据库 | `market.duckdb`（工作区根目录），只读 | 优先级见 §4.3；当前库已含 `stock_names`（5,567 行） |
+| 表 | `prices`、`fundamentals`、`stock_names` | 无解禁/公告/上市日期表；`stock_names` 为 `symbol → stock_name` 当前证券简称表 |
+| 行数 | `prices`/`fundamentals` 各 **8,048,582**；`stock_names` **5,567** | prices/fundamentals 主键 `(date, symbol)`、stock_names 主键 `symbol`；重复主键 **0** |
 | 日期范围 | **2020-01-02 — 2026-12-11** | **1,683** 个交易日 |
 | 股票数 | **5,455** 只 | `.SH` 2,414、`.SZ` 3,041、`.BJ` **0** |
 | 行业 | `fundamentals.industry` **85** 类 | 缺失 45,383 行 = **0.56%**；缺失不得自动当“其他行业” |
@@ -28,14 +28,14 @@
 | 市值缺失 | `total_market_cap`、`circulating_a_market_cap` 各 25,299 行空 | 其中 1,965 行是停牌日、23,334 行是交易日；**不插补** |
 | 价格字段空值 | OHLC、复权价、`volume`、`amount`、`tradable`、`is_st` 均 0 个 NULL | 用 SQL 核验 |
 | 复权一致性 | `adj_close == close * adj_factor`，最大绝对误差 2.3e-13 | OHLC 同理；工具里仍应检查而不是假设 |
-| 证券简称 | **无** | README 提到但当前库没有；`search_symbols` 只能按代码检索 |
+| 证券简称 | `stock_names` **5,567** 行 | 价格表 5,455 只股票全部有简称；另有 112 个代码不在 `prices`；`search_symbols` 支持代码/中文简称检索 |
 
 **已知数据边界（写进所有相关工具与报告）**
 
 - 只有沪深 A 股普通股票池，没有 ETF、指数、B 股、北交所数据；**不能**用本库承诺“50ETF 双均线”等 ETF 任务。
 - 数据从 2020-01-02 开始；对 2020-01-02 已有行的股票，**真实上市日期未知**（被左删失），不能据此判断新股涨跌幅例外。
-- 没有公告日、停牌原因、涨跌停原因、限售解禁日期/数量、证券简称；相关事件只能由行情与 `is_st`/`tradable` 标记推断。
-- 没有 `stock_names`；检索名称、拼音缩写不可用。
+- 没有公告日、停牌原因、涨跌停原因、限售解禁日期/数量；相关事件只能由行情与 `is_st`/`tradable` 标记推断。
+- 有 `stock_names`（当前证券简称）；支持按中文简称包含检索；不含历史简称、拼音/英文名。
 - 数据库是真实市场数据（课程缓存/数据库），不是模拟；无网络实时刷新。
 
 ### 0.2 选题 E 已有口径与数字（写工具/看板时必须一致）
@@ -62,7 +62,7 @@
 ### 0.3 本文件的状态
 
 - 数据工具：**已实现（t7），t8 独立验收 84/84 通过**（负责人 event-builder；实现在 `data_agent.py`、`tool_runtime.py`、`agents/checks/selfcheck_data_tools.py`、`__init__.py`）。t6 只写本文件，不改任何代码/数据。
-- 分析 Agent：`st_event_study`（戴帽）已封装 `@tool`（t10），t11 独立验收 PASS（54/54），t12 修复 F1 文本；`st_exit_study`（摘帽，t16 结果）已封装 `@tool`（t17），t18 独立验收 PASS（92/92）；默认复现 t16 `e_analysis/results/exit_results.json`；`baseline_market`、`ma_backtest`、`ml_predict` **待实现**；`st_unlock_event`（解禁）可选、当前数据不支持，不纳入本轮。`TOOL_REGISTRY` 当前共 19 项（17 数据工具 + 2 分析 Agent）。
+- 分析 Agent：`st_event_study`（戴帽）已封装 `@tool`（t10），t11 独立验收 PASS（54/54），t12 修复 F1 文本；`st_exit_study`（摘帽，t16 结果）已封装 `@tool`（t17），t18 独立验收 PASS（92/92）；默认复现 t16 `e_analysis/results/exit_results.json`；t38 已封装 5 个补充事件 @tool（`suspend_resume_study`、`limit_up_study`、`limit_down_study`、`extreme_up_study`、`extreme_down_study`）；`baseline_market`、`ma_backtest`、`ml_predict` **待实现**；`st_unlock_event`（解禁）可选、当前数据不支持，不纳入本轮。`TOOL_REGISTRY` 当前共 24 项（17 数据工具 + 7 分析 Agent）。
 - 支撑工具（契约校验、模板报告）：**待实现**，由后续任务安排。
 - 当前环境：Python 3.11.9、duckdb 2.0.1、pandas 3.1.2、numpy 2.4.6；**没有安装 scikit-learn / statsmodels / scipy**。`ml_predict` 若要落地，需用 numpy 实现（或先明确安装依赖）；数据工具不依赖这些库。
 
@@ -135,7 +135,7 @@
 4. **复权**：收益/波动用 `adj_close`；涨跌停/限价/`high<low` 用未复权价；除权除息日比较前收盘时用 `adj_factor` 还原。
 5. **ST 事件**：`is_st` 由 false→true 的首个交易日；首条记录不构成事件；同一只股票可多次戴帽，多次事件分开计；`is_st` 是日频状态，不是公告日。
 6. **样本边界**：事件 T 全部是停牌（T−1）后复牌且首次 ST 的首日；不要把它解释为“公告日效应”。511 个事件只保留 T 后可交易 ≥60 个观测的事件，2026-09-08 之后的事件不在样本中。
-7. **不夸大**：库里没有的字段/市场（`stock_names`、北交所、ETF、公告日、解禁日期）不写成有；ST 非随机、平行趋势仅部分成立、T−1 全停牌、涨跌停/退市删失等风险必须在结论和风险字段中出现。
+7. **不夸大**：库里没有的字段/市场（北交所、ETF、公告日、解禁日期）不写成有；`stock_names` 是当前证券简称表，不夸大其历史/拼音能力；ST 非随机、平行趋势仅部分成立、T−1 全停牌、涨跌停/退市删失等风险必须在结论和风险字段中出现。
 
 ### 1.3 “工具丰富而深刻”的取向
 
@@ -230,25 +230,27 @@ get_data_status()
 {
   "tool": "get_data_status", "data_state": "真实", "is_simulated": false,
   "db_path": ".../market.duckdb", "read_only": true,
-  "tables": {"prices": 8048582, "fundamentals": 8048582},
+  "tables": {"prices": 8048582, "fundamentals": 8048582, "stock_names": 5567},
   "date_range": {"start": "2020-01-02", "end": "2026-12-11"},
   "n_trading_dates": 1683, "n_symbols": 5455,
   "n_industries": 85, "industry_missing_pct": 0.56,
   "boards": {"SH": 2414, "SZ": 3041, "BJ": 0},
-  "has_stock_names": false,
+  "has_stock_names": true,
+  "n_stock_names": 5567, "n_stock_names_missing": 0,
+  "n_symbols_with_stock_name": 5455, "stock_name_coverage_pct": 100.0,
   "st": {"n_st_rows": 280058, "n_st_symbols": 704, "n_untradable_rows": 23729},
-  "note": "真实市场数据；本地只读缓存；无网络调用；当前库无 stock_names 表"
+  "note": "真实市场数据；本地只读缓存；无网络调用；当前库含 stock_names 表（证券简称，5567 行；价格表 5455 只股票中 5455 只有简称）；当前库无 .BJ 数据；数据截止 2026-12-11。"
 }
 ```
 
 - **失败**：`{"error": "找不到数据库：<路径>"}` / `{"error": "数据库不可读：<原因>"}`。
-- **读取的表/字段**：`SHOW TABLES` + `prices`/`fundamentals` 的聚合统计（不返回个股明细）。
+- **读取的表/字段**：`SHOW TABLES` + `prices`/`fundamentals` 的聚合统计 + `stock_names`（行数/缺失/覆盖）；不返回个股明细。
 - **来源/负责人/状态**：自写；event-builder；**已实现（t7），t8 独立验收 84/84 通过**。
 - **M1 对应**：M1-A、M1-B、M1-F、M1-G（数据状态/覆盖）。
-- **典型 query**：用户说“现在数据到哪一天？有多少只股票和行业？” → 调 `get_data_status()`；回答“截至 2026-12-11，5,455 只股票、85 个行业、两表各 8,048,582 行”。
+- **典型 query**：用户说“现在数据到哪一天？有多少只股票和行业？” → 调 `get_data_status()`；回答“截至 2026-12-11，5,455 只股票、85 个行业；prices/fundamentals 各 8,048,582 行、stock_names 5,567 行”。
 - **为什么深刻**：
   - 明确 `data_state=真实`、`is_simulated=false`；本库是真实市场数据的本地缓存，不是模拟，也不是实时行情。
-  - 明确 `has_stock_names=false`：README 里写了简称表但当前库没有，所以 `search_symbols` 只能查代码。
+  - 明确 `has_stock_names=true` 与 `n_stock_names`/覆盖字段：当前库含证券简称表，`search_symbols` 可按代码或中文简称检索；旧库无该表时工具会动态退化。
   - 行业缺失 0.56% 是整体行口径；`n_industries=85` 是名称去重数，不等于“每只股票都有行业”，也不等于 E 匹配样本的 52 个行业。
   - 先看状态再调用其他工具；`db_path` 优先级（`MARKET_DB` > 项目 `database/` > 工作区根）见 §4.3。
 
@@ -347,7 +349,7 @@ GROUP BY 1 ORDER BY 2 DESC
   - **复权不是可选项**：原始 `close` 用于涨跌停/一字板/`high<low` 检查；`adj_close` 用于收益、波动、基准。工具不自动替换，返回列名明确，避免把前复权价误当涨停价。
   - **停牌行保留**：`tradable=false` 的行有 `volume=0`、`amount=0`、`adj_close` 沿用前值；它们计入 t1 的 `n_pre/n_post`，也是 T−1 全部事件的关键状态。
   - **不静默清洗**：不删停牌行、不填充缺失、不按 `trade` 过滤、不把重复主键“修掉”（主键确保没有重复）；空结果给出 `missing_symbols` / `note`。
-  - **边界**：当前库没有 `.BJ` 行（格式允许但返回空 + note）；无简称表，用户不能按名称搜；默认全历史对 50 只股票最多约 84,150 行，超过 `max_rows` 落 CSV。
+  - **边界**：当前库没有 `.BJ` 行（格式允许但返回空 + note）；当前库有 `stock_names`，可按中文简称检索（无拼音/英文名）；默认全历史对 50 只股票最多约 84,150 行，超过 `max_rows` 落 CSV。
 
 #### 2.2.2 `load_fundamentals`
 
@@ -438,7 +440,7 @@ GROUP BY 1 ORDER BY 2 DESC
 #### 2.2.5 `search_symbols`
 
 - **签名**：`search_symbols(keyword: str, exchange: str | None = None, limit: int = 50) -> str`
-  - `keyword`：2–12 位代码片段（数字/字母/点），如 `"600"`、`"300325"`、`"600519.SH"`；**不支持中文简称/拼音**（无 `stock_names` 表）。
+  - `keyword`：非空代码片段或证券简称，最多 50 字符；如 `"600"`、`"300325"`、`"600519.SH"`、`"贵州茅台"`/`"茅台"`；代码与中文简称均按大小写不敏感子串包含检索；不含拼音/英文名搜索。
   - `exchange`：`SH` / `SZ` / `BJ`（也可带点）；可选；`limit`：1–200，默认 50。
 - **返回 JSON 结构**：
 
@@ -446,20 +448,20 @@ GROUP BY 1 ORDER BY 2 DESC
 {
   "tool": "search_symbols", "data_state": "真实", "is_simulated": false,
   "params": {"keyword": "600", "exchange": "SH", "limit": 50},
-  "matches": [{"symbol": "600000.SH", "exchange": "SH", "board": "main_sh", "first_date": "2020-01-02", "last_date": "2026-12-11", "n_rows": 1683, "is_st_ever": false}],
+  "matches": [{"symbol": "600000.SH", "stock_name": "浦发银行", "exchange": "SH", "board": "main_sh", "first_date": "2020-01-02", "last_date": "2026-12-11", "n_rows": 1683, "is_st_ever": false}],
   "n_matches": 50, "n_matches_total": 826, "truncated": true,
   "saved_to": null,
-  "note": "当前库无 stock_names 表，仅支持代码检索；名称/拼音搜索不可用；搜索为代码子串匹配，按代码升序截断。"
+  "note": "当前库含 stock_names 表：支持代码子串与证券简称中文包含检索（大小写不敏感）；按代码升序截断。"
 }
 ```
 
-- **失败**：关键词含不支持字符/为空、exchange 非法、limit 越界 → `{"error": "..."}`；无匹配 → `matches=[]` + note（成功）。
-- **读取的表/字段**：`prices`（`DISTINCT symbol`、首末日期、行数、是否曾 ST）；板块由代码前缀推断。
+- **失败**：关键词为空/超过 50 字符、exchange 非法、limit 越界 → `{"error": "..."}`；无匹配 → `matches=[]` + note（成功）。
+- **读取的表/字段**：`prices`（`DISTINCT symbol`、首末日期、行数、是否曾 ST）+ `stock_names`（`symbol → stock_name`；无该表时退化为仅代码检索、`stock_name=null`）；板块由代码前缀推断。
 - **来源/负责人/状态**：自写；event-builder；**已实现（t7），t8 独立验收 84/84 通过**。
 - **M1 对应**：M1-A、M1-C、M1-D、M1-E、M1-F、M1-G。
-- **典型 query**：“搜一下代码含 600 的上交所股票” → `search_symbols("600", exchange="SH", limit=50)`。
+- **典型 query**：“搜一下代码含 600 的上交所股票” → `search_symbols("600", exchange="SH", limit=50)`；“搜一下简称含茅台的股票” → `search_symbols("茅台")`（返回 `600519.SH`/`贵州茅台`）。
 - **为什么深刻**：
-  - 明确能力边界：**只能按代码**，没有简称/行业名称模糊搜索；关键词不能是“茅台”。
+  - 明确能力边界：支持代码片段/证券简称包含检索；仍不提供拼音/英文名或行业名称检索；旧库没有该表时自动退化为仅代码检索。
   - 板块/交易所：`.SH`/`.SZ`/`.BJ`；板块映射见 §2.3.3；当前 `.BJ` 无数据；代码 `302132.SZ` 归创业板（前三位 302）。
   - 返回首末日期和 `n_rows` 可帮助识别次新股/区间退市样本；不用于代替事件检测。
   - 搜索按代码升序、`limit` 截断，`truncated=true`；完整清单可用 `query_sql` 取得。
@@ -811,7 +813,7 @@ GROUP BY 1 ORDER BY 2 DESC
 
 ## 3. 分析 Agent 与支撑工具
 
-> **当前状态**：`st_event_study`（戴帽）已封装 `@tool`（t10），t11 独立验收 PASS（54/54），t12 修复 F1 文本；`st_exit_study`（摘帽，t16 结果）已封装 `@tool`（t17），t18 独立验收 PASS（92/92）；默认复现 `e_analysis/results/exit_results.json`；其输出指标已实现并可复现。`baseline_market`、`ma_backtest`、`ml_predict` 只有接口设计，尚待实现；它们的“输出指标”是契约要求，不是已完成的结果。`TOOL_REGISTRY` 当前 19 项（17 数据工具 + 2 分析 Agent）。
+> **当前状态**：`st_event_study`（戴帽）已封装 `@tool`（t10），t11 独立验收 PASS（54/54），t12 修复 F1 文本；`st_exit_study`（摘帽，t16 结果）已封装 `@tool`（t17），t18 独立验收 PASS（92/92）；默认复现 `e_analysis/results/exit_results.json`；t38 已封装 5 个补充事件 @tool（见 §3.6.2）；其输出指标已实现并可复现。`baseline_market`、`ma_backtest`、`ml_predict` 只有接口设计，尚待实现；它们的“输出指标”是契约要求，不是已完成的结果。`TOOL_REGISTRY` 当前 24 项（17 数据工具 + 7 分析 Agent）。
 
 ### 3.1 分析 Agent 清单汇总
 
@@ -822,9 +824,14 @@ GROUP BY 1 ORDER BY 2 DESC
 | `ml_predict` | 主选题 C（策略/ML） | `symbol`, `start`, `end`, `horizon`, `model`, `train_window`, `test_window`, `seed` | auc、accuracy、f1、precision、recall、n_train、n_test、n_folds、base_rate | captain（可再指派） | **待实现**（当前无 sklearn，需 numpy 或先装依赖） |
 | `st_event_study` | 主选题 E（因果；戴帽） | `events_file`, `matched_file`, `window`, `weighting`, `include_did`, `include_volume` | ATT CAR、SE、t、p、n_events、n_controls、n_symbols、DID coef/SE/t、pre CAR 等 | did-analyst | **已封装 @tool（t10）；t11 独立验收 PASS（54/54）；t12 修复 F1 文本** |
 | `st_exit_study` | 主选题 E（因果；摘帽，第二 E Agent） | `events_file`, `matched_file`, `window`, `weighting`, `include_did`, `include_volume` | ATT CAR、SE、t、p、n_events、n_controls、n_symbols、DID coef/SE/t、pre CAR（raw/归一化 Wald）、量能、事件日 AR 等 116 项 | did-analyst | **已封装（t17），t18 独立验收 PASS（92/92）；默认复现 t16 `e_analysis/results/exit_results.json`** |
+| `suspend_resume_study` | E 补充事件（停牌复牌） | `events_file`, `matched_file`, `window`, `weighting`, `include_did`, `include_volume` | 同 ST 的 ATT/DID/量能语义；默认对齐 `extra_results.json` 的 `suspend_resume` 组 | event-builder | **已封装 @tool（t38）；默认文件见 §3.6.2** |
+| `limit_up_study` | E 补充事件（涨停） | 同上 | 同 ST 语义；默认对齐 `limit_up` 组；T 日限价截断 | event-builder | **已封装 @tool（t38）；5,000 事件子样本** |
+| `limit_down_study` | E 补充事件（跌停） | 同上 | 同 ST 语义；默认对齐 `limit_down` 组；T 日限价截断 | event-builder | **已封装 @tool（t38）；5,000 事件子样本** |
+| `extreme_up_study` | E 补充事件（极端上涨） | 同上 | 同 ST 语义；默认对齐 `extreme_move_pos` 组；事件定义内生 | event-builder | **已封装 @tool（t38）** |
+| `extreme_down_study` | E 补充事件（极端下跌） | 同上 | 同 ST 语义；默认对齐 `extreme_move_neg` 组；事件定义内生 | event-builder | **已封装 @tool（t38）** |
 | `st_unlock_event` | E 可选扩展（解禁；与“摘帽”不同） | 需要解禁日期/数量/公告等外部数据 | — | event-builder（如数据接入后） | **不纳入本轮**：当前库无解禁字段 |
 
-> **M2 口径提示**：按题面“≥3 个分析 Agent（≥2 主选题 C + ≥1 基线）”，本清单 5 个主 Agent 为：`ma_backtest` + `ml_predict`（C 主选题 2 个）、`st_event_study` + `st_exit_study`（E 主选题 2 个：戴帽与摘帽，已封装）、`baseline_market`（基线 1 个）。E 主选题已有 2 个 E Agent（戴帽/摘帽）；`baseline_market`、`ma_backtest`、`ml_predict` 仍待实现；`st_unlock_event`（解禁）仍不纳入本轮。
+> **M2 口径提示**：按题面“≥3 个分析 Agent（≥2 主选题 C + ≥1 基线）”，C 主选题 `ma_backtest`+`ml_predict`=2 与基线 `baseline_market`=1 仍待实现；E 主选题已有 **7 个 E Agent**（`st_event_study` 戴帽、`st_exit_study` 摘帽 + `suspend_resume_study`、`limit_up_study`、`limit_down_study`、`extreme_up_study`、`extreme_down_study` 5 个补充事件工具），均为注册 `@tool`；`TOOL_REGISTRY` 当前 **24 项**（17 数据工具 + 7 分析 Agent）；C 的 3 个 Agent 按 C README 显式 import，不自动注册；`st_unlock_event`（解禁）仍不纳入本轮。
 
 ### 3.2 `baseline_market`（通用基线）
 
@@ -883,7 +890,7 @@ GROUP BY 1 ORDER BY 2 DESC
 - **7 字段要求**：`agent="st_event_study"`（不要直接沿用原 JSON 的 `did-analyst`，除非同时保留说明字段）；`as_of="2026-12-11"`；`universe` = e_analysis/data/matched.csv 的 unique symbols 共 **1,039** 个（`list[str]`；不要用 dict）；`params` 包含 events/matched 路径、window、weighting、口径、聚类、数据状态；`metrics` 为数值字典（上述默认值）；`conclusion` 只说匹配样本内效应，不主张无条件因果；`risk` 非空列表（至少见下）。
 - **必须报告的风险**：平行趋势仅部分成立（CAR[−60,−11]=+3.610%、t=3.22；联合 Wald chi2(50)=77.29、p=0.0079；pre 50 个系数中 1 个 5% 显著；临近事件前 [−10,−2] 存在负向漂移）；ST 非随机/不可观测混杂；全部事件 T−1 停牌（T 是复牌+首次 ST 可交易日，不是公告日）；ST 5%/板块涨跌停限制；退市/样本删失；行业口径（匹配样本仅 52 个行业）；对照跨事件复用（757 只对照支撑 923 行）；事件在 130 个交易日聚集；估计的是匹配样本 ATT，不是总体 ATE。
 - **负责人/状态**：did-analyst；**已封装 @tool（t10），t11 独立验收 PASS（54/54），t12 修复 F1 文本**：`agents/analysis_agents.py` 的 `st_event_study`，已从 `agents/__init__.py` 导出并自动进入 `TOOL_REGISTRY`；自检 `agents/checks/selfcheck_e_agent.py` **9/9 PASS**（默认参数复现本节上表数字，误差 ≤1e-9；冷启动默认调用约 6–7s、热调用约 1.3–1.4s）。现有底层文件：`e_analysis/scripts/did_estimate.py`、`e_analysis/scripts/verify_did.py`、`e_analysis/results/did_results.json`、`e_analysis/results/did_results_table.csv`、`e_analysis/results/car_by_event.csv`、`e_analysis/results/event_study_coefs.csv`、`e_analysis/results/parallel_trend_summary.csv`、`e_analysis/reports/did_summary.md`；独立复核见 `e_analysis/reports/verify_report.md`（`e_analysis/scripts/verify_did.py` 505/505 通过、报告数字抽查 12 项一致）。底层文件与 e_analysis 目录在本封装中保持只读、未改动。
-- **t11 独立验收（2026-12-15）**：**PASS**；`agents/checks/verify_event_agent.py` 默认 **54 PASS / 0 FAIL / 54 checks**，覆盖默认数值全精度复现、参数真实性（equal、(0,10)、(-5,20) 等重算）、错误路径、只读/副作用与性能（冷启动约 6.69s、热调用约 1.36s）；报告见 `agents/checks/event_agent_verify.md`。`TOOL_REGISTRY` 当前 19 项（17 数据工具 + 2 分析 Agent）。
+- **t11 独立验收（2026-12-15）**：**PASS**；`agents/checks/verify_event_agent.py` 默认 **54 PASS / 0 FAIL / 54 checks**，覆盖默认数值全精度复现、参数真实性（equal、(0,10)、(-5,20) 等重算）、错误路径、只读/副作用与性能（冷启动约 6.69s、热调用约 1.36s）；报告见 `agents/checks/event_agent_verify.md`。`TOOL_REGISTRY` 当前 24 项（17 数据工具 + 7 分析 Agent）。
 - **t12 修复 F1（2026-12-15）**：`st_event_study` 的 risk/conclusion 文本已改为只引用本次 `metrics` 或明确标注“默认匹配样本事实”；不再硬编码 strict 1:3 的 +1.96%/t=1.65 等本工具未计算的数字。稳健性数字指向 `e_analysis/reports/robustness.md`；`agents/checks/selfcheck_e_agent.py` 新增第 9 项（风险文本随参数变化）并 **9/9 PASS**。证据见 `agents/checks/event_agent_verify.md` 的 F1 项及 t12 自检。
 - **典型 query**：“在 e_analysis/data/matched.csv 上估计 ST 戴帽对 [−1,+20] 收益的影响，报告 ATT、SE、t、DID 和事件前趋势。”
 - **实现注意**：封装时应调用/复用 `e_analysis/scripts/did_estimate.py` 的核心计算，而不是把 `e_analysis/results/did_results.json` 的静态数字硬编码；默认参数要逐一复现上表。新的参数组合（其他 window/weight）应重新计算并输出对应 n_events/n；不能只改标签不改数。
@@ -934,7 +941,7 @@ GROUP BY 1 ORDER BY 2 DESC
 
 #### 3.6.1 E 的“仍 ST”对照稳健性（t20；非独立 @tool）
 
-- **定位与主样本**：这是 t20 追加的稳健性分析，**不是独立 `@tool`**，不进入 `TOOL_REGISTRY`（registry 仍为 19 = 17 数据工具 + 2 分析 Agent）。E 的主结果仍以 `e_analysis/data/matched_exit.csv` 的 **229 事件主样本（非 ST 对照）** 为准，即 `st_exit_study` 的默认输入与默认 116 个指标；仍 ST 对照只作为稳健性，不替代主样本。
+- **定位与主样本**：这是 t20 追加的稳健性分析，**不是独立 `@tool`**，不进入 `TOOL_REGISTRY`（registry 仍为 24 = 17 数据工具 + 7 分析 Agent（仍 ST 对照本身仍不是独立的已注册 @tool））。E 的主结果仍以 `e_analysis/data/matched_exit.csv` 的 **229 事件主样本（非 ST 对照）** 为准，即 `st_exit_study` 的默认输入与默认 116 个指标；仍 ST 对照只作为稳健性，不替代主样本。
 - **仍 ST 对照口径**：使用 t21 平衡版 `e_analysis/data/matched_exit_st_bal.csv`（t19 strict 的 157/300 未达标版与 broad 版仅作背景，不采用）；候选对照需同事件日、同行业、事件日 `tradable=true`、事件日前 ≥250 观测、6 个 T−1 及之前特征完整、事件日 `is_st=true`，且在 `[T,T+20]` 的 21 个交易日观测上始终 `is_st=true`（窗口内允许有停牌日；t20 V4 的 157 个对照中 13 个在 21 日内至少 1 日 `tradable=false`）；t21 选定 V4：PS 卡尺 `0.2×SD(ps_logit)`、**1:1**、PS 最近邻；样本 **157 events / 157 controls / 314 rows**，k=1:157，匹配后 6 个协变量 **after max|SMD|=0.039585（<0.1，达标）**；匹配率 44.86%（157/350），未匹配 193。
 - **结果索引（数字以 t20 最终产出为准）**：默认 `[-1,+20]`、inv_k（k=1，故 equal 相同）、按 treated symbol 聚类 CR1：ATT CAR **+2.102%**（SE 3.409%，t=0.62，p=0.5385，不显著）；DID **+0.404%/日**（t=3.73，p=2.681e−04）；异常 log 成交量/换手 **+1.028/+1.040**；pre CAR −0.507%（但 raw/归一化 pre Wald 均拒绝）。完整结果、变体与局限见：
   - `e_analysis/results/exit_st_results.json`（7 字段；agent=`st_exit_study_st_control`；as_of=2026-12-11；universe=222 个 symbol 的 `list[str]`）
@@ -942,6 +949,32 @@ GROUP BY 1 ORDER BY 2 DESC
   - `e_analysis/reports/exit_st_summary.md`、`e_analysis/results/exit_st_compare.csv`、`e_analysis/results/exit_st_table.csv`、`e_analysis/results/exit_st_event_study_coefs.csv`、`e_analysis/results/exit_st_car_by_event.csv`
   - 图：`e_analysis/figures/exit_st_parallel_trend.png`；脚本：`e_analysis/scripts/exit_st_estimate.py`、`e_analysis/scripts/exit_st_report.py`、`e_analysis/scripts/exit_st_plot.py`
 - **解释边界**：仍 ST 对照按未来 21 日状态筛选，存在后处理选择/存活偏差；识别的是“摘帽 vs 仍 ST”，不是总体摘帽效应；仅 6 个可观测特征平衡、只匹配 157/350（44.9%）、预趋势 raw/normalized Wald 均拒绝、CAR 不显著；不能据此主张更强因果，也不能把仍 ST 稳健性数字当作主结果。
+
+#### 3.6.2 E 补充事件研究（5 个已注册 @tool）
+
+- **定位**：t38 将 t31/t32 的补充事件层封装为与 `st_event_study`、`st_exit_study` 同级的分析 Agent；实现文件为 `agents/analysis_agents_extra.py`，5 个均为注册 `@tool`，进入 `TOOL_REGISTRY`。`TOOL_REGISTRY` 当前 **24 项** = 17 数据工具 + **7 分析 Agent**（2 个 ST + 5 个补充事件）；E 分析 Agent 共 7 个。C 的 3 个 Agent 仍按 C README 显式 import，不自动注册；`st_unlock_event` 不纳入本轮。补充事件仍只作事件研究/描述性关联，不是强因果结论，也不能替代 ST 主研究。
+- **5 个工具与默认文件**：
+
+| @tool | event_group | 默认 events_file | 默认 matched_file |
+|---|---|---|---|
+| `suspend_resume_study` | `suspend_resume` | `e_analysis/data/extra_events_suspend_resume.csv` | `e_analysis/data/extra_matched_suspend_resume.csv` |
+| `limit_up_study` | `limit_up` | `e_analysis/data/extra_events_limit_up.csv` | `e_analysis/data/extra_matched_limit_up.csv` |
+| `limit_down_study` | `limit_down` | `e_analysis/data/extra_events_limit_down.csv` | `e_analysis/data/extra_matched_limit_down.csv` |
+| `extreme_up_study` | `extreme_move_pos` | `e_analysis/data/extra_events_extreme_move_pos.csv` | `e_analysis/data/extra_matched_extreme_move_pos.csv` |
+| `extreme_down_study` | `extreme_move_neg` | `e_analysis/data/extra_events_extreme_move_neg.csv` | `e_analysis/data/extra_matched_extreme_move_neg.csv` |
+
+- **5 个签名（默认文件）**：
+  - `suspend_resume_study(events_file="e_analysis/data/extra_events_suspend_resume.csv", matched_file="e_analysis/data/extra_matched_suspend_resume.csv", window=(-1,20), weighting="inv_k", include_did=True, include_volume=True) -> str`
+  - `limit_up_study(events_file="e_analysis/data/extra_events_limit_up.csv", matched_file="e_analysis/data/extra_matched_limit_up.csv", window=(-1,20), weighting="inv_k", include_did=True, include_volume=True) -> str`
+  - `limit_down_study(events_file="e_analysis/data/extra_events_limit_down.csv", matched_file="e_analysis/data/extra_matched_limit_down.csv", window=(-1,20), weighting="inv_k", include_did=True, include_volume=True) -> str`
+  - `extreme_up_study(events_file="e_analysis/data/extra_events_extreme_move_pos.csv", matched_file="e_analysis/data/extra_matched_extreme_move_pos.csv", window=(-1,20), weighting="inv_k", include_did=True, include_volume=True) -> str`
+  - `extreme_down_study(events_file="e_analysis/data/extra_events_extreme_move_neg.csv", matched_file="e_analysis/data/extra_matched_extreme_move_neg.csv", window=(-1,20), weighting="inv_k", include_did=True, include_volume=True) -> str`
+- **统一接口**：`(events_file: str, matched_file: str, window: tuple[int,int] = (-1, 20), weighting: str = "inv_k", include_did: bool = True, include_volume: bool = True) -> str`；与 `st_event_study`/`st_exit_study` 同构。成功返回严格 7 字段 `agent/as_of/universe/params/metrics/conclusion/risk`，`agent` 分别为 5 个工具名；失败返回 `{"error": "可读原因"}`，不抛异常；`weighting`/`include_did`/`include_volume` 参数校验与 ST 工具一致；`window` 在 ST 范围 [-60,60] 基础上额外支持 `lo>0`（如 `[1,+20]`，排除 T 日）。
+- **默认结果与映射**：复用 `agents.analysis_agents._st_event_study_impl` 通用事件层/事件研究/DID/量能核心，默认 `window=(-1,20)`、`weighting="inv_k"` 时对应 `e_analysis/results/extra_results.json` 的 `metrics.<event_group>`：`att_car_m1_p20`（及 `_se/_t/_p`）、`did_coef/_se/_t/_p/_n_obs/_n_events/_n_controls/_n_stock_fe/_n_date_fe`、`n_events/n_controls/n_symbols/n_obs`、`log_vol_0_p20`/`log_turn_0_p20`（inv_k 别名；核心键仍保留 `log_vol_0_p20_inv_k`/`log_turn_0_p20_inv_k`）逐项误差 ≤1e-9；请求 `window=(0,5)/(0,20)/(1,20)` 时由核心按当前窗口重新计算（[1,+20] 支持见上）。`params` 额外含 `event_group/event_definition/event_time_definition/identification/matching_note` 与说明映射的 `metrics_key_note`；`conclusion`/`risk` 按事件组生成，不含 ST 戴帽/摘帽措辞。
+- **示例**：`suspend_resume_study()` → `agent="suspend_resume_study"`，默认 `att_car_m1_p20=+0.0594422895`、`did_coef=+0.0022341786`、`log_vol_0_p20=0.3778638884`、`log_turn_0_p20=0.3693023224`；`limit_up_study(window=(0,5))` 会以 `att_car_0_p5` 重算 `[0,+5]`，`weighting="equal"` 与 `include_*` 开关行为同 ST。
+- **风险边界**：匹配仅 4 特征 1:3 最近邻、无 PS/卡尺；默认 after max|SMD| 约 停牌 0.247、涨停 0.100、跌停 0.245、极端上涨 0.178、极端下跌 0.221；`limit_up/limit_down` 仅固定 seed 5,000 事件子样本（全量覆盖率 10.80%/25.33%）；T 日限价截断/极端事件定义内生、停牌原因不可观测/T-1 停牌等；只作事件研究/描述性，不能写成因果。完整风险写入每次返回的 `risk`。
+- **输入/输出文件**：`e_analysis/data/extra_events_*`、`extra_matched_*`、`extra_summary.json` → `e_analysis/results/extra_results.json`、`extra_table.csv`、`extra_car_by_event.csv`、`extra_event_study_coefs.csv`、`extra_robustness.csv` → `e_analysis/reports/E_报告_补充事件.md`、`extra_robustness.md`、`extra_verification.md`；图 `e_analysis/figures/extra_att_windows.png`、`extra_event_study.png`。
+- **验收**：t31 数据层 `e_analysis/scripts/verify_extra.py` **45 PASS / 0 FAIL**（`e_analysis/reports/extra_verification.md`）；t33 结果层 `agents/checks/verify_extra_results.py` **50 PASS / 0 FAIL**，验收报告见 `agents/checks/extra_event_verify.md`。t38 新增 5 个 @tool 后，registry=24、E 分析 Agent=7（不改变 C 的 3 个 Agent 显式 import 约定）。
 
 ### 3.7 `st_unlock_event`（可选，不纳入本轮）
 
@@ -1119,7 +1152,7 @@ def detect_events(types: list[str] | str | None = None,
 
 ## 5. 工具与 M1 / M2 验收对照表
 
-> 说明：**数字对得上**以当前设计清单为准；状态列区分“设计已对齐”与“运行验收通过”。t7 已落地 17 个数据工具并通过 t8 独立验收（84/84）；分析 Agent 已封装 2 个：`st_event_study`（戴帽，t10；t11 独立验收 54/54；t12 修复 F1 文本）与 `st_exit_study`（摘帽；已封装 `@tool`（t17），t18 独立验收 PASS（92/92）；默认复现 t16 `e_analysis/results/exit_results.json`）；`baseline_market`/`ma_backtest`/`ml_predict` 仍待实现。`TOOL_REGISTRY` 当前 19 项（17 数据工具 + 2 分析 Agent）。
+> 说明：**数字对得上**以当前设计清单为准；状态列区分“设计已对齐”与“运行验收通过”。t7 已落地 17 个数据工具并通过 t8 独立验收（84/84）；分析 Agent 已封装 7 个 E 工具：`st_event_study`（戴帽）、`st_exit_study`（摘帽）与 5 个补充事件工具（`suspend_resume_study`、`limit_up_study`、`limit_down_study`、`extreme_up_study`、`extreme_down_study`，见 §3.6.2）；`baseline_market`/`ma_backtest`/`ml_predict` 仍待实现。`TOOL_REGISTRY` 当前 24 项（17 数据工具 + 7 分析 Agent）。
 
 ### 5.1 M1 数据验收
 
@@ -1128,7 +1161,7 @@ def detect_events(types: list[str] | str | None = None,
 | 数据工具数量 | ≥5 个 | **17 个**：元数据 3（`get_data_status`、`get_trading_calendar`、`query_sql`）+ 读取 5（`load_prices`、`load_fundamentals`、`load_panel`、`load_returns`、`search_symbols`）+ 检测 4（`data_quality_report`、`detect_events`、`price_limits`、`asof_lookup`）+ 派生 3（`build_benchmark`、`describe_universe`、`build_st_events`）+ 可选 2（`get_forward_returns`、`get_event_features`） | 已实现（t7），t8 独立验收 84/84 通过 |
 | 自写/实质改造 | ≥3 个；课程 loader 不算 | **17/17 自写**（全部走只读 DuckDB；不把课程 `findata_lib.py` 算作自写）；`build_st_events` 复用 t1 口径、`get_event_features` 复用 t2 口径，但不 import 既有脚本 | 已实现（t7），t8 独立验收 84/84 通过；口径参考 `e_analysis/scripts/build_events.py`、`e_analysis/scripts/psm_match.py` |
 | 数据类别 | ≥2 类与选题直接相关 | **2 类原始数据**：`prices`（日频量价/交易状态/ST）+ `fundamentals`（估值/财务/市值/行业）；另有派生收益、事件、基准、特征、前瞻标签 | 已实现（t7），t8 独立验收 84/84 通过；数据库已具备 |
-| DuckDB 表 | ≥2 张 | 恰好 **2 张**：`prices`、`fundamentals`，各 **8,048,582** 行，主键 `(date,symbol)`，重复主键 0；当前无第三张表 | 已核验；`get_data_status` 会报；t8 独立 SQL 验收通过 |
+| DuckDB 表 | ≥2 张 | **3 张**：`prices`、`fundamentals` 各 **8,048,582** 行（主键 `(date,symbol)`）、`stock_names` **5,567** 行（主键 `symbol`）；重复主键 0 | 已核验；`get_data_status` 会报；t8 独立 SQL 验收通过（t36 更新表清单） |
 | 去重 / 重复跑不重复 | 必须有 | 两表主键唯一；工具输出固定排序；缓存文件同参数覆盖不追加；`build_st_events` 默认与 `e_analysis/data/events.csv` 的 511 行/event_id 一致；`load_prices` 不重复拼接 | 已实现（t7）；selfcheck 通过；t8 独立重跑通过（84/84） |
 | 参数校验 | 错参数有可读提示 | 每个工具入口校验：代码格式、日期格式/`start<=end`、字段白名单、枚举值、数值范围、`max_rows`；失败 `{"error":"..."}`；不静默修正 | 已实现（t7）；selfcheck 逐项注入错参通过；t8 84/84 |
 | 空数据提示 | 空结果有说明 | 成功返回 `rows=[]`、`n_rows=0` + `note`（区间无交易日、无匹配代码、无事件等）；不是把空数组抛成异常 | 已实现（t7）；各工具空结果说明通过；t8 84/84 |
@@ -1141,17 +1174,17 @@ def detect_events(types: list[str] | str | None = None,
 
 | 验收点 | 课程/题面要求 | 本清单设计 / 数字 | 当前状态与证据 |
 |---|---|---|---|
-| 分析 Agent 数量 | ≥3 个 | 主 Agent **5 个**：`baseline_market`、`ma_backtest`、`ml_predict`、`st_event_study`、`st_exit_study`；可选 `st_unlock_event`（解禁）不纳入 | 已封装 `@tool` 2 个：`st_event_study`（t10；t11 独立验收 54/54；t12 修复 F1 文本）与 `st_exit_study`（t17；默认复现 t16 `e_analysis/results/exit_results.json`；t18 独立验收 PASS（92/92））；`baseline_market`/`ma_backtest`/`ml_predict` 仍**待实现**。`TOOL_REGISTRY` 当前 19 项（17 数据工具 + 2 分析 Agent） |
+| 分析 Agent 数量 | ≥3 个 | 已封装 7 个 E 分析 Agent：`st_event_study`（戴帽）、`st_exit_study`（摘帽）与 5 个补充事件工具（见 §3.6.2）；C 的 3 个 Agent 按 C README 显式 import，不自动注册；`baseline_market`/`ma_backtest`/`ml_predict` 仍待实现 | 已封装 `@tool` 7 个（`st_event_study` t10，`st_exit_study` t17，5 个补充事件 t38）；`TOOL_REGISTRY` 当前 24 项（17 数据工具 + 7 分析 Agent）；`baseline_market`/`ma_backtest`/`ml_predict` 未实现 |
 | 主选题 C | ≥2 个 | `ma_backtest` + `ml_predict` = **2** | 待实现（当前环境无 sklearn，`ml_predict` 需 numpy 或安装依赖） |
 | 基线 | ≥1 个 | `baseline_market` = **1** | 待实现 |
-| E 主选题（附加口径） | 若要求同一选题 ≥2，则需 ≥2 个 E Agent | `st_event_study`（戴帽）+ `st_exit_study`（摘帽）= **2**；均复用 `did_estimate` 核心 | **已满足 2 个 E Agent**：`st_event_study` t10 封装/ t11 验收 54/54；`st_exit_study` t17 封装、默认复现 t16 e_analysis/results/exit_results.json、t18 独立验收 PASS（92/92） |
+| E 主选题（附加口径） | 若要求同一选题 ≥2，则需 ≥2 个 E Agent | **7 个 E Agent**：`st_event_study`（戴帽）+ `st_exit_study`（摘帽）+ 5 个补充事件工具（停牌复牌/涨停/跌停/极端上涨/极端下跌）；均复用事件研究核心 | **已满足 7 个 E Agent**：2 ST + 5 补充均已封装 `@tool`（t38，见 §3.6.2）；补充层只作事件研究/描述性 |
 | 统一 7 字段 JSON | 所有分析 Agent | `agent, as_of, universe(list[str]), params, metrics, conclusion, risk`；`metrics` 无 NaN/inf；可扩展但不得删 7 字段 | 当前 `e_analysis/results/did_results.json` 已满足：7 键、`universe` 为 **1,039** 个 `list[str]`、数值有限；`e_analysis/reports/verify_report.md` 有检查记录。其余 Agent 待实现后用 `validate_analysis_output` 校验 |
 | 关键数值可复算 | 固定输入结果对得上 | 默认 `st_event_study`：ATT CAR[−1,+20]=**−23.696%**（SE 1.715%、t=−13.81）；等权 −23.618%；DID **−1.207%/日**（t=−10.34）；pre CAR[−60,−11]=+3.610%（t=3.22）；n_events=355、n_controls=923、n_symbols=341 | 已有结果；`e_analysis/scripts/verify_did.py` **505/505** 通过，`e_analysis/reports/verify_report.md` 抽查 **12** 个报告数字一致；t10 封装已复现，t11 独立验收 54/54 通过；t12 修复 F1 文本 |
 | 至少 2 张有分析意义的图 | ≥2 图 | 现有 `e_analysis/figures/parallel_trend.png`、`e_analysis/figures/placebo.png`；工作流/看板读取 | 已存在（E 部分）；其他 Agent 尚未产出图 |
 | 结论与风险一致 | 不能夸大、不能 NaN | `st_event_study` 结论限定“匹配样本内”；risk 写明平行趋势仅部分成立、ST 非随机、T−1 全停牌、涨跌停/退市/行业口径等 | `e_analysis/reports/E_报告.md`/`e_analysis/results/did_results.json` 已有口径；其他 Agent 实现时同样要求 |
 | 可选 `st_unlock_event` | 可加 | 当前库无解禁数据；不计入本轮 M2 数量 | 不实现（若外部数据接入，另立任务） |
 
-**结论**：M1 设计（17 个数据工具、2 类原始数据、2 张表、自写/校验/空值/离线/可复核）与 M2 设计的数量**数字对得上**。数据工具已在 t7 实现并通过 t8 独立验收（84/84）；分析 Agent 已封装 2 个：`st_event_study`（t10；t11 验收 54/54；t12 修复 F1 文本）与 `st_exit_study`（t17；复现 t16 `e_analysis/results/exit_results.json`；t18 独立验收 PASS（92/92））；`baseline_market`/`ma_backtest`/`ml_predict` 仍待实现。当前已拿到的硬证据是 E 的底层结果与复核（`e_analysis/reports/E_报告.md`、`e_analysis/reports/verify_report.md`）、数据工具验收报告（`agents/checks/data_tools_verify.md`）以及分析 Agent 验收报告（`agents/checks/event_agent_verify.md`）。
+**结论**：M1 设计（17 个数据工具、2 类原始数据、3 张表、自写/校验/空值/离线/可复核）与 M2 设计的数量**数字对得上**。数据工具已在 t7 实现并通过 t8 独立验收（84/84）；分析 Agent 已封装 7 个 E 工具：`st_event_study`、`st_exit_study` 与 5 个补充事件工具（见 §3.6.2）；`baseline_market`/`ma_backtest`/`ml_predict` 仍待实现；C 的 3 个 Agent 按 C README 显式 import，不自动注册。当前已拿到的硬证据是 E 的底层结果与复核（`e_analysis/reports/E_报告.md`、`e_analysis/reports/verify_report.md`）、数据工具验收报告（`agents/checks/data_tools_verify.md`）以及分析 Agent 验收报告（`agents/checks/event_agent_verify.md`）。
 
 ---
 
@@ -1169,11 +1202,11 @@ def detect_events(types: list[str] | str | None = None,
 | **复权因子/除权跳变** `data_quality_report` + `price_limits` + `load_returns` | 检查 `adj_close==close*adj_factor`（当前最大误差 2.3e-13）；识别 `adj_factor` 变化的除权日；用还原前收盘避免误判 | 复权因子变化是除权除息的正常结果；`adj_close` 用于收益；未复权价用于涨跌停；前收盘还原公式 `prev_close*prev_factor/cur_factor` | 复权因子方法为数据提供方口径；不提供分红/送转明细；前后复权可能影响价格绝对值（本库只有前复权） | 直接用 `close` 算收益会在除权日出现 -50% 等假极端；用 adj_close 做涨跌停会算错限价；一致性 mismatch 才是硬错误；微小因子差异不能当除权误报 |
 | **价格/成交/键质量** `data_quality_report` | 重复键、日历缺口、`high<low`、非正价、零量、停牌连续、复权一致性、财务字段缺失率 | 当前：重复 0、`high<low` 0、非正价 0、价格字段无 NULL、`zero_volume` 23,729 全与 `tradable=false` 对齐、PE/PB/PCF 空 23,729、市值空 25,299、行业空 0.56% | 缺口按全局日历与首末日期推断，数据起点/新股/退市边界需人工理解；“极端收益”非错误；停牌连续段可跨区间边界截断 | 零量若出现在可交易日需排查；停牌日估值空是系统性的，不是随机缺失；行业空不能当“其他”；`extreme_returns` 会被真实涨跌停触发；`overall_ok` 只对硬错误为 false |
 | **前视风险** `asof_lookup` / `get_event_features` / `load_returns` / `get_forward_returns` | 默认 `strict_before=True` 的 as-of 取最近非空；事件特征只用 T−1 及之前；T−1 全停牌的 PE/PB 向前回溯；前瞻标签明确使用未来 | 事件日 T 当日数据不得进入 T−1 特征；`get_forward_returns` 是标签不是特征；`ml_predict` 必须 walk-forward；`query_sql` 用户自己写的 SQL 仍可能前视，需审查 | `asof_lookup(strict_before=False)` 或用户自己 `<=`/`ffill` 过 T 会前视；前瞻收益天然是未来；数据库无公告日，事件时点本身可能滞后 | 事件研究 T 日收益是处理效应而非特征；T−1 停牌估值缺失时若简单 `LAG(1)` 会把 511 个事件全变缺失；`get_event_features` 与 `asof_lookup` 不能混入 T 日；不要把 `get_forward_returns` 输出回灌到特征；快照行业不做历史回填 |
-| **缺数据能力（必须承认）** | 当前库无 `stock_names`、无北交所数据、无 ETF/指数、无公告日、无停牌原因、无解禁/上市日期；分析可用的真实产物只覆盖 2020-01-02—2026-12-11 | 相关研究（名称查询、解禁事件、公告日事件）需外部数据；不能凭行情字段造出来 | 这些限制会限制 F/事件/ETF 类扩展；E 的识别也不能用公告日 | 不要把“行业显示名/首个观测日”当公告日/上市日；不要承诺 `search_symbols` 按名称；不要将 `st_unlock_event` 写成已有数据；如果未来加入模拟数据，必须标“模拟”，不能与真实结论混写 |
+| **缺数据能力（必须承认）** | 当前库无北交所数据、无 ETF/指数、无公告日、无停牌原因、无解禁/上市日期；有 `stock_names`（当前证券简称，可名称检索）；分析可用的真实产物只覆盖 2020-01-02—2026-12-11 | 解禁事件、公告日事件等需外部数据；不能凭行情字段造出来 | 这些限制会限制 F/事件/ETF 类扩展；E 的识别也不能用公告日 | 不要把“行业显示名/首个观测日”当公告日/上市日；`search_symbols` 可名称检索但不含拼音/英文名；不要将 `st_unlock_event` 写成已有数据；如果未来加入模拟数据，必须标“模拟”，不能与真实结论混写 |
 
 **一句话**：检测工具的职责不是“证明数据是对的”，而是把**可定义的错误、可解释的真实现象、和不可观测的边界**分开：硬错误（重复、缺口、high<low、非正价、复权不一致）用 `data_quality_report` 报警；真实但需解释的现象（停牌、涨跌停、一字板、极端收益、放量、ST 切换、除权）由 `detect_events`/`price_limits` 标出；无法从本库得知的原因（公告、停牌原因、解禁）明确写“不可观测”。
 
-> **分析 Agent 状态（t11/t12/t17）**：`st_event_study`（戴帽）已封装 `@tool`（t10），t11 独立验收 PASS（54/54），t12 修复 F1 文本；`st_exit_study`（摘帽）已封装（t17），t18 独立验收 PASS（92/92）；默认复现 t16 `e_analysis/results/exit_results.json`；`baseline_market`、`ma_backtest`、`ml_predict` 仍待实现；`TOOL_REGISTRY` 当前 19 项（17 数据工具 + 2 分析 Agent）。本节检测能力仍对应 17 个数据工具，不改口径。
+> **分析 Agent 状态（t11/t12/t17/t38）**：`st_event_study`（戴帽）已封装 `@tool`（t10），t11 独立验收 PASS（54/54），t12 修复 F1 文本；`st_exit_study`（摘帽）已封装（t17），t18 独立验收 PASS（92/92）；t38 已封装 5 个补充事件工具（`suspend_resume_study`、`limit_up_study`、`limit_down_study`、`extreme_up_study`、`extreme_down_study`）；默认复现对应 `e_analysis/results/extra_results.json` 事件组；`baseline_market`、`ma_backtest`、`ml_predict` 仍待实现；`TOOL_REGISTRY` 当前 24 项（17 数据工具 + 7 分析 Agent）。本节检测能力仍对应 17 个数据工具，不改口径。
 
 ---
 
@@ -1225,7 +1258,7 @@ def detect_events(types: list[str] | str | None = None,
 
 **状态：已完成；独立验收 84 PASS / 0 FAIL（`agents/checks/data_tools_verify.md`）。**
 
-- 依据 t8 任务：对 t6/t7 文件做**独立**验收；检查 17 个数据工具是否全部存在、docstring 课程格式、返回 str+JSON/失败 error；覆盖错参（无后缀/不存在代码/`start>end`/日期格式/未知字段/负数范围/query_sql DDL-DML/超大结果）；数值独立 SQL 复核（两表各 8,048,582 行、日期区间、5,455 只股票、1,683 个交易日、643/540/516/511、事件对齐、停牌收益=0、复权、一字板、ST 5%/20% 规则、基准、价格、asof、特征）；性能、只读/离线/无 e_analysis import；产出 `agents/checks/data_tools_verify.md` + `agents/checks/verify_data_tools.py`。
+- 依据 t8 任务：对 t6/t7 文件做**独立**验收；检查 17 个数据工具是否全部存在、docstring 课程格式、返回 str+JSON/失败 error；覆盖错参（无后缀/不存在代码/`start>end`/日期格式/未知字段/负数范围/query_sql DDL-DML/超大结果）；数值独立 SQL 复核（prices/fundamentals 各 8,048,582 行、日期区间、5,455 只股票、1,683 个交易日、643/540/516/511、事件对齐、停牌收益=0、复权、一字板、ST 5%/20% 规则、基准、价格、asof、特征）；性能、只读/离线/无 e_analysis import；产出 `agents/checks/data_tools_verify.md` + `agents/checks/verify_data_tools.py`。
 - 本文件的 §2/§5/§6/§7.1 是 t7 的实现依据，也是 t8 的核对清单；t8 不修改数据工具（只报告问题），问题由 event-builder 修复。
 
 **t9 收尾（event-builder）**：已修复 F1（`query_sql` 放行 `REPLACE()` 只读函数，仍拦截语句级 `REPLACE INTO`/以 `REPLACE` 开头的写语句）与 F2（`search_symbols` 示例统一为 `main_sh`/`main_sz` 等实现取值），并更新本文件状态；t8 的 `data_tools_verify.md` 保持不变。
@@ -1233,10 +1266,10 @@ def detect_events(types: list[str] | str | None = None,
 ### 7.3 后续任务（t7 之后，另行排期）
 
 1. **分析 Agent @tool 封装**：
-   - `st_event_study`（did-analyst）：**已完成（t10），t11 独立验收 PASS（54/54），t12 修复 F1 文本**。`agents/analysis_agents.py` 实现 `@tool st_event_study`，`agents/__init__.py` 导出并自动进入 `TOOL_REGISTRY`；只读复用 `e_analysis/scripts/did_estimate.py` 的核心计算，默认参数复现 §3.5 数字（误差 ≤1e-9），返回 7 字段 JSON；`agent="st_event_study"`（底层 `e_analysis/results/did_results.json` 的 `did-analyst` 通过 `params.agent_note` 说明映射）；`universe` 用 matched unique symbols 1,039 个 `list[str]`；`window=(0,10)`、`(-5,20)` 等新参数重新计算（含 `did_window` 规则与量能窗口），错误输入返回 `{"error": ...}`；自检 `agents/checks/selfcheck_e_agent.py` **9/9 PASS**（冷启动约 6–7s、热调用约 1.3–1.4s；仅只读、未改 e_analysis/DB）；t11 独立验收 **PASS（54/54）**，报告见 `agents/checks/event_agent_verify.md`。t12 修复 F1：risk/conclusion 文本只引用本次 `metrics` 或标注“默认匹配样本事实”，不再硬编码 strict 1:3 等未计算数字；稳健性指向 `e_analysis/reports/robustness.md`；`selfcheck_e_agent.py` 9/9 PASS。详见 §3.5 “t10 封装实现与自检结果”；`TOOL_REGISTRY` 当前 19 项（17 数据工具 + 2 分析 Agent）。
+   - `st_event_study`（did-analyst）：**已完成（t10），t11 独立验收 PASS（54/54），t12 修复 F1 文本**。`agents/analysis_agents.py` 实现 `@tool st_event_study`，`agents/__init__.py` 导出并自动进入 `TOOL_REGISTRY`；只读复用 `e_analysis/scripts/did_estimate.py` 的核心计算，默认参数复现 §3.5 数字（误差 ≤1e-9），返回 7 字段 JSON；`agent="st_event_study"`（底层 `e_analysis/results/did_results.json` 的 `did-analyst` 通过 `params.agent_note` 说明映射）；`universe` 用 matched unique symbols 1,039 个 `list[str]`；`window=(0,10)`、`(-5,20)` 等新参数重新计算（含 `did_window` 规则与量能窗口），错误输入返回 `{"error": ...}`；自检 `agents/checks/selfcheck_e_agent.py` **9/9 PASS**（冷启动约 6–7s、热调用约 1.3–1.4s；仅只读、未改 e_analysis/DB）；t11 独立验收 **PASS（54/54）**，报告见 `agents/checks/event_agent_verify.md`。t12 修复 F1：risk/conclusion 文本只引用本次 `metrics` 或标注“默认匹配样本事实”，不再硬编码 strict 1:3 等未计算数字；稳健性指向 `e_analysis/reports/robustness.md`；`selfcheck_e_agent.py` 9/9 PASS。详见 §3.5 “t10 封装实现与自检结果”；`TOOL_REGISTRY` 当前 24 项（17 数据工具 + 7 分析 Agent）。
    - `st_exit_study`（did-analyst，摘帽第二 E Agent）：**已完成（t17）**。`agents/analysis_agents.py` 实现 `@tool st_exit_study`，`agents/__init__.py` 导出并进入 `TOOL_REGISTRY`；复用 `compute_event_study_metrics` 与 `did_estimate` 核心，默认参数复现 t16 `e_analysis/results/exit_results.json` 全部 116 个指标（误差 ≤1e-9，universe 为 `e_analysis/data/matched_exit.csv` 的 690 个 `list[str]`）；`agent="st_exit_study"`；risk/conclusion 按 t16 六点保留意见与分层结论动态生成；自检 `agents/checks/selfcheck_exit_agent.py` **9/9 PASS**（默认/equal/自定义窗口/include 标志/错误/确定性/只读/旧工具回归）；t18 独立验收 PASS（92/92）。详见 §3.6。
    - `baseline_market`/`ma_backtest`/`ml_predict`（captain 指派）：实现并各返回 7 字段 JSON；`ml_predict` 注意环境缺 sklearn；`ma_backtest` 不要用不存在的 ETF。
-   - E 主选题已有 2 个 E Agent（`st_event_study` 戴帽 + `st_exit_study` 摘帽）；如 captain 仍希望增加 `st_psm_match`/`st_did`，另行排期，不计入当前完成数。
+   - E 主选题已有 7 个 E Agent（`st_event_study` 戴帽、`st_exit_study` 摘帽 + 5 个补充事件工具）；如 captain 仍希望增加 `st_psm_match`/`st_did`，另行排期，不计入当前完成数。
 2. **支撑工具**：`validate_analysis_output`、`generate_report`（建议 verifier 负责校验侧，captain 协调）；可放在 `agents/support_tools.py` 或 `agents/report_tools.py`（具体文件名后续定；本文件只约定接口）。
 3. **工作流（M5）**：至少 3 个节点、至少 1 个条件分支、失败处理/日志、人工确认可简化；数据工具→分析 Agent→校验→报告/看板；错误分支不编造数据；模式/数据状态在日志里标识。
 4. **看板（M4）**：见 §7.5；输入/选择、≥2 图、≥3 KPI、报告、日志、加载/错误状态、≥2 个交互。
@@ -1284,9 +1317,9 @@ node_dash:     读取 KPI/图表 CSV / 报告，展示 data_state、as_of、来�
 | 待决/风险 | 影响 | 建议/负责 |
 |---|---|---|
 | M2 中“≥2 主选题 C”与 E 选题的关系 | 按题面 C 主选题 `ma_backtest`+`ml_predict`=2 已满足；E 主选题现有 `st_event_study`（戴帽）+ `st_exit_study`（摘帽）=2 个，满足 E≥2 的附加口径 | `st_event_study`（t10；t11 验收 54/54；t12 修复 F1）与 `st_exit_study`（t17；默认复现 t16 `e_analysis/results/exit_results.json`；t18 独立验收 PASS（92/92））均已封装；如需要可再加 `st_psm_match`/`st_did` |
-| 分析 Agent 封装/实现状态 | 已封装 `@tool` 2 个：`st_event_study`（t10；t11 独立验收 54/54；t12 修复 F1 文本）与 `st_exit_study`（t17；默认复现 t16 `e_analysis/results/exit_results.json`；t18 独立验收 PASS（92/92））；`baseline_market`/`ma_backtest`/`ml_predict` 未实现；`TOOL_REGISTRY` 当前 19 项（17 数据工具 + 2 分析 Agent） | captain 指派剩余 3 个 Agent；不要把未实现 Agent 写成已完成 |
+| 分析 Agent 封装/实现状态 | 已封装 `@tool` 7 个 E 工具：`st_event_study`、`st_exit_study` 与 5 个补充事件工具；`baseline_market`/`ma_backtest`/`ml_predict` 未实现；`TOOL_REGISTRY` 当前 24 项（17 数据工具 + 7 分析 Agent） | C 的 3 个 Agent 仍需显式 import；captain 指派剩余 C/基线 Agent；不要把未实现 Agent 写成已完成 |
 | 当前环境缺 sklearn/scipy/statsmodels | `ml_predict` 不能依赖这些库（除非安装） | 用 numpy 实现 logistic/AUC，或明确安装步骤；`tool_runtime` 不依赖它们 |
-| 无 `stock_names`/无北交所/无 ETF/无公告日/无解禁/无上市日期 | 名称搜索、解禁事件、公告日事件、ETF 回测不可做；新股涨跌幅例外只能人工 | 不承诺这些能力；t8 核对 `has_stock_names=false`；需要时另接数据并标注来源/状态 |
+| 无北交所/无 ETF/无公告日/无解禁/无上市日期 | 解禁事件、公告日事件、ETF 回测不可做；新股涨跌幅例外只能人工 | 有 `stock_names`（当前简称，名称检索可用；无拼音/英文名）；不承诺其余能力；t36 已按新库更新；需要时另接数据并标注来源/状态 |
 | 行业 0.56% 缺失、匹配样本只覆盖 52 个行业 | 全市场行业分布/同行业匹配受影响 | 行业缺失单列“未分类”；E 报告已说明；不要用最新行业回填历史 |
 | 数据末尾 2026-12-11；事件样本止于 2026-09-08 | 2026-09-08 后戴帽事件不满足 `n_post≥60` 不在 511；H1 2026 数据完整 | 任何看板/报告标 `as_of`；不要声称“包含所有最新 ST 事件” |
 | T−1 全停牌、ST 非随机、平行趋势仅部分成立 | 因果解释受限；ATT 是匹配样本内估计 | E 报告已限定口径；工具/看板必须保留风险标签；不要写成无条件因果 |
@@ -1296,5 +1329,5 @@ node_dash:     读取 KPI/图表 CSV / 报告，展示 data_state、as_of、来�
 
 ---
 
-**本文件清单数**：数据工具 **17 个**（3 元数据 + 5 读取 + 4 检测 + 3 派生 + 2 可选）；分析 Agent **5 个主清单**（`baseline_market`、`ma_backtest`、`ml_predict`、`st_event_study`、`st_exit_study`）+ 1 个不纳入的可选 `st_unlock_event`（解禁，与摘帽不同）；支撑工具 **2 个**（`validate_analysis_output`、`generate_report`）。所有数据工具当前状态为**已实现（t7），t8 独立验收 84/84 通过**；分析 Agent 已封装 2 个：`st_event_study`（t10；t11 验收 54/54；t12 修复 F1 文本）与 `st_exit_study`（t17；默认复现 t16 `e_analysis/results/exit_results.json`；t18 独立验收 PASS（92/92）），`baseline_market`/`ma_backtest`/`ml_predict` 3 个待实现；`TOOL_REGISTRY` 当前 19 项（17 数据工具 + 2 分析 Agent）。
+**本文件清单数**：数据工具 **17 个**（3 元数据 + 5 读取 + 4 检测 + 3 派生 + 2 可选）；分析 Agent 已封装 **7 个 E 工具**（`st_event_study` 戴帽、`st_exit_study` 摘帽 + 5 个补充事件工具，见 §3.6.2）；另有待实现候选 `baseline_market`、`ma_backtest`、`ml_predict`，以及不纳入本轮的 `st_unlock_event`；支撑工具 **2 个**（`validate_analysis_output`、`generate_report`）。所有数据工具当前状态为**已实现（t7），t8 独立验收 84/84 通过**；C 的 3 个 Agent 仍需显式 import，不自动注册；`TOOL_REGISTRY` 当前 24 项（17 数据工具 + 7 分析 Agent）。
 
