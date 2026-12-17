@@ -6,11 +6,13 @@ import hashlib
 from contextlib import closing
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 from uuid import uuid4
 
 import duckdb
 import pandas as pd
+from pydantic_core import to_jsonable_python
 
 from . import ARTIFACT_FORMATS, Workspace
 
@@ -18,6 +20,32 @@ from . import ARTIFACT_FORMATS, Workspace
 def _digest(path: Path) -> str:
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _projection(schema: list[str], columns: list[str] | None) -> tuple[list[str], str]:
+    """Select approved columns by position so no input names enter SQL.
+
+    Args:
+        schema: Ordered column names from the verified Parquet file.
+        columns: Distinct column names in output order, or None for every field.
+
+    Returns:
+        Selected names and a DuckDB projection of one-based column positions.
+    """
+    if columns is None:
+        return schema, "*"
+    if not isinstance(columns, list) or not columns:
+        raise ValueError("columns 必须是非空列名列表或 null")
+    if not all(isinstance(name, str) for name in columns):
+        raise ValueError("columns 中的每个列名都必须是字符串")
+    if len(set(columns)) != len(columns):
+        raise ValueError("columns 不能包含重复列名")
+
+    positions = {name: index for index, name in enumerate(schema, start=1)}
+    unknown = [name for name in columns if name not in positions]
+    if unknown:
+        raise ValueError(f"columns 包含表中不存在的列 {unknown}")
+    return columns.copy(), ", ".join(f"#{positions[name]}" for name in columns)
 
 
 def object_name(digest: str, extension: str) -> str:
@@ -105,6 +133,27 @@ class ArtifactContext:
         return path.read_bytes(), self.refs[artifact_id]["format"]
 
 
+    def copy_to(self, destination: Workspace) -> None:
+        """Export verified grants without materializing large tables in memory.
+
+        Args:
+            destination: Private staging workspace allocated by the host.
+
+        Returns:
+            None. Files retain their content-addressed names.
+        """
+        for artifact_id in self.refs:
+            source = self._checked_path(artifact_id)
+            shutil.copyfile(source, destination.objects / source.name)
+
+
+    def _table_path(self, artifact_id: str) -> Path:
+        """Resolve a verified Parquet file granted to this context."""
+        if self.refs.get(artifact_id, {}).get("format") != "parquet":
+            raise ValueError("该表不属于本任务或格式错误")
+        return self._checked_path(artifact_id)
+
+
     def read_table(self, artifact_id: str) -> pd.DataFrame:
         """Resolve an authorized, verified research table.
 
@@ -114,11 +163,54 @@ class ArtifactContext:
         Returns:
             Original table with shape [rows, fields].
         """
-        if self.refs.get(artifact_id, {}).get("format") != "parquet":
-            raise ValueError("该表不属于本任务或格式错误")
-        path = self._checked_path(artifact_id)
+        path = self._table_path(artifact_id)
         with duckdb.connect() as connection:
             return connection.read_parquet(str(path)).df()
+
+
+    def read_page(
+        self,
+        artifact_id: str,
+        columns: list[str] | None,
+        offset: int,
+        limit: int,
+    ) -> dict:
+        """Read a bounded page in the stored row order without loading a DataFrame.
+
+        Args:
+            artifact_id: Parquet artifact ID already granted to this task.
+            columns: Ordered, distinct schema names or None for all columns.
+            offset: Nonnegative number of rows to skip.
+            limit: Maximum number of rows to return, from 1 to 100.
+
+        Returns:
+            JSON-ready column names, row dictionaries, total row count, offset
+            and next offset (None at end). Dates use ISO 8601. Missing values
+            and non-finite floats become null.
+        """
+        if type(offset) is not int or offset < 0:
+            raise ValueError(f"offset 必须是非负整数，实际为 {offset!r}")
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError(f"limit 必须是 1 到 100 的整数，实际为 {limit!r}")
+
+        path = self._table_path(artifact_id)
+        with duckdb.connect() as connection:
+            table = connection.read_parquet(str(path))
+            names, projection = _projection(table.columns, columns)
+            total_rows = table.count("*").fetchone()[0]
+            rows = []
+            if offset < total_rows:
+                page = table.select(projection).limit(limit, offset)
+                rows = [dict(zip(names, row, strict=True)) for row in page.fetchall()]
+
+        end = offset + len(rows)
+        return {
+            "columns": names,
+            "rows": to_jsonable_python(rows, inf_nan_mode="null", bytes_mode="base64"),
+            "total_rows": total_rows,
+            "offset": offset,
+            "next_offset": end if end < total_rows else None,
+        }
 
 
     def save_table(self, name: str, frame: pd.DataFrame) -> str:

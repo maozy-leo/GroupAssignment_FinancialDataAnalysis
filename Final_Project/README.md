@@ -1,6 +1,6 @@
 # quant lab · 金融研究工作台
 
-[工具清单](docs/工具清单.md) · [工具协议](docs/工具协议.md) · [数据协议](docs/数据协议.md) · [系统设计](#系统设计) · [研究案例](#研究案例)
+[工具清单](docs/工具清单.md) · [工具协议](docs/工具协议.md) · [数据协议](docs/数据协议.md) · [接入 Codex](#接入-codex) · [系统设计](#系统设计) · [研究案例](#研究案例)
 
 quant lab 用本机沪深股票日线和基本面数据做可复查的金融研究。输入问题后，工作台给出结论、计算口径、审查意见和对应的表与图。Python 和 Notebook 可直接调用同一套 46 个工具，自行组合实验。
 
@@ -12,6 +12,7 @@ quant lab 用本机沪深股票日线和基本面数据做可复查的金融研�
 | 复算案例 | [离线复算](#离线复算) | 01–03 使用随附 CSV，04–12 需要本机行情库 |
 | 访问行情、发起或追问研究 | [本机行情中心](http://127.0.0.1:8050/) · [智能研究](http://127.0.0.1:8050/?view=research) | 启动服务，准备行情库。DeepSeek 可选 |
 | 用 Python 取数、优化组合、读取权重表 | [可执行示例](docs/工具协议.md#直接调用) | 本机行情库，无需启动网页或配置模型 |
+| 让 Codex 直接查询、分析和保存报告 | [本地 MCP 与 Skill](#接入-codex) | 本机 Codex、项目 Python 环境和行情库 |
 
 从仓库根目录创建 Python 3.11 环境。后续命令均在 `Final_Project/` 下执行。
 
@@ -41,6 +42,48 @@ python research.py --conversation CONVERSATION_ID --chat "把窗口改为 252 �
 
 在线模式会向 DeepSeek 发送问题、相关对话与计划、必要的工具说明、结果摘要及待审查的脚本。行情明细和大表保存在本机。服务面向单机使用，同一工作区的访问者可以查看历史会话。
 
+## 接入 Codex
+
+Codex 通过[本地 MCP 服务](quant_lab_mcp/)调用同一套 46 个工具，负责规划、解释和核对结果。服务用标准输入输出通信，由 Codex 启动，无需开放端口、运行网页或配置 DeepSeek。返回的指标、选读的行和图片会进入 Codex 对话。接口和调用示例见[工具协议](docs/工具协议.md#codex-接口)。
+
+**1. 安装依赖。** 在 `Final_Project/` 下激活 Python 3.11 虚拟环境，运行以下命令。最后两行分别输出配置中需要的解释器路径和工作目录。
+
+```bash
+python -m pip install -r quant_lab_mcp/requirements.txt
+python -c "import sys, mcp, research_tools; print(sys.executable)"
+pwd
+```
+
+**2. 注册服务。** 在 `~/.codex/config.toml` 添加或更新以下配置。将 `command` 和 `cwd` 替换为上一步的两个绝对路径。若只希望当前受信任项目使用，可写入项目的 `.codex/config.toml`。详见 [Codex MCP 配置](https://developers.openai.com/codex/mcp/)。
+
+```toml
+[mcp_servers.quant_lab]
+command = "/absolute/path/to/.venv/bin/python"
+args = ["-m", "quant_lab_mcp"]
+cwd = "/absolute/path/to/Final_Project"
+startup_timeout_sec = 30
+tool_timeout_sec = 180
+
+[mcp_servers.quant_lab.env]
+RESEARCH_OFFLINE = "1"
+MPLBACKEND = "Agg"
+```
+
+**3. 安装 Skill。** 在 Codex 中发送以下指令，安装 [quant-lab-research](https://github.com/maozy-leo/codex-skills/tree/main/skills/quant-lab-research)。已安装时跳过。
+
+```text
+$skill-installer 请从 https://github.com/maozy-leo/codex-skills/tree/main/skills/quant-lab-research 安装 quant-lab-research
+```
+
+**4. 验证。** 重启客户端，打开新对话。可在 MCP 设置中确认 `quant_lab` 已启用，或用 `codex mcp get quant_lab` 检查启动配置。先查目录和行情，再尝试完整研究。
+
+```text
+用 $quant-lab-research 列出时间序列工具，查询招商银行的本地行情覆盖日期。
+用 $quant-lab-research 研究招商银行 2021-01-01 至 2026-12-11 的收益与波动率。样本外从 2024-01-01 起，用 504 日滚动窗口比较 AR(5) 和零收益，再比较 GARCH、EWMA 与历史方差，核验后保存报告。
+```
+
+如果能查工具却无法取数，检查 `database/market.duckdb` 是否位于 `cwd` 下。服务直接调用 L2，未经过网页工作流的 Reviewer。保存的报告、调用参数及证据位于 `runtime/mcp/<study_id>/`，与网页会话分开，本地归档不进入 Git。
+
 ## 系统设计
 
 ```mermaid
@@ -50,6 +93,8 @@ flowchart TD
     Plan --> Tasks[Data 与 Tool]
     Tasks --> Registry[研究工具注册中心]
     Notebook[Python 或 Notebook] --> Registry
+    Client[Codex 与研究 Skill] --> MCP[本地 MCP 服务]
+    MCP --> Registry
     Registry --> Core[金融计算库]
     Core --> DB[(只读行情库)]
     Registry --> Evidence[指标、表、图及来源]
@@ -59,6 +104,7 @@ flowchart TD
     Review -->|补充或修正| Plan
     Review -->|通过| Report[Report 生成报告]
     Evidence -->|直接调用| Python[返回 ToolResult]
+    Evidence -->|MCP 调用| Archive[按需读表、读图与归档]
 ```
 
 ### 分层与职责
@@ -70,6 +116,7 @@ flowchart TD
 | 研究编排 | [ChatService](orchestration/chat.py) · [调度器](orchestration/scheduler.py) | 网页用 `submit` 提交后台任务，命令行用 `run` 等待结果。两者共用计划、预算、审查和会话存储。 |
 | 证据存储 | [会话](workspace/conversations.py) · [文件](workspace/artifacts.py) | SQLite 记录任务、版本、参数、审查及报告。Parquet、PNG 等文件按 SHA-256 存放，读取时检查归属与内容。 |
 | 离线实验 | [Study](notebooks/offline.py) | 直接调用 L2。由研究者指定步骤、核验和展示结果。内存中的表和图只在当前实例有效，运行不会新增对话。 |
+| Codex | [接口](quant_lab_mcp/api.py) · [研究归档](quant_lab_mcp/studies.py) | 每项研究单独管理已授权的表和图。服务只接受已注册的工具名和受校验的参数。封存后可凭编号跨连接复查。 |
 
 ### 一次研究怎样执行
 

@@ -238,7 +238,7 @@ def forecast_ar(params: Autoregression, call: Experiment) -> str:
     capabilities=("garch", "ewma", "qlike", "var_backtest"),
 )
 def forecast_volatility(params: VarianceComparison, call: Experiment) -> str:
-    """比较单股 GARCH(1,1)、EWMA 与滚动历史方差的 QLIKE 和单日 VaR 覆盖。
+    """比较单股波动率预测，用 QLIKE 和单日 VaR 覆盖评价 GARCH(1,1)、EWMA 与滚动历史方差。
 
     Args:
         params: Estimation window, refit frequency, EWMA decay and VaR confidence.
