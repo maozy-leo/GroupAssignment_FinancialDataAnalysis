@@ -43,8 +43,9 @@ class Scheduler:
         """
         for task in reply["tasks"]:
             for result in task["results"]:
-                if result["tool"] == "prepare_dataset" and result["status"] == "success":
-                    self.snapshots[task.get("industry")] = result
+                if result["tool"] in {"select_industry", "prepare_dataset"} and result["status"] == "success":
+                    pinned = self.snapshots.setdefault(task.get("industry"), {})
+                    pinned[result["tool"]] = result
 
 
     @staticmethod
@@ -95,6 +96,8 @@ class Scheduler:
                         label = f"{node['industry']} · " if node.get("industry") else ""
                         if item.tool in {"transaction_cost_test", "stress_test"}:
                             label += item.summary.split(" · ")[0] + " · "
+                        if item.tool == "train_predictor":
+                            label += f"{item.provenance['parameters']['horizon']} 日 · "
                         reply["artifacts"].append({
                             **reference.model_dump(),
                             "caption": label,

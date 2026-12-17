@@ -1,0 +1,523 @@
+"""Format reviewed numerical results as Markdown tables with evidence references."""
+
+from __future__ import annotations
+
+import re
+
+
+LABELS = {
+    "total_return": "累计收益",
+    "annual_return": "年化收益",
+    "ann_vol": "年化波动率",
+    "max_drawdown": "最大回撤",
+    "sharpe": "夏普比率",
+    "calmar": "卡玛比率",
+    "benchmark_return": "基准收益",
+    "excess_return": "相对基准收益差",
+    "cost_total": "累计费用率",
+    "n_days": "评分日数",
+    "n_trades": "交易次数",
+    "turnover_total": "累计换手",
+    "n_symbols": "证券数",
+    "n_rows": "观测行数",
+    "missing_cells": "缺失单元格数",
+    "missing_adj_close": "缺失复权收盘价数",
+    "missing_ingestion_timestamps": "缺失入库时间数",
+    "weight_hhi": "权重集中度（HHI）",
+    "mean_pair_correlation": "平均两两相关系数",
+    "start": "起始日",
+    "end": "截止日",
+    "accuracy": "准确率",
+    "ic": "平均 IC",
+    "rank_ic": "平均秩 IC",
+    "spread": "高低组收益差",
+    "did": "双重差分估计值",
+    "std_error": "稳健标准误",
+    "p_value": "双侧 p 值",
+    "n_obs": "观测数",
+    "n_events": "纳入事件",
+    "n_candidates": "候选事件",
+    "mean_car": "平均累计异常收益",
+    "median_car": "累计异常收益中位数",
+    "positive_folds": "正收益时间段数",
+    "worst_20d_return": "最差连续 20 日收益",
+    "sensitivity_n": "参数组数",
+    "sensitivity_min_return": "参数组最低收益",
+    "sensitivity_max_return": "参数组最高收益",
+    "cost_scenarios_n": "成本情景数",
+    "cost_scenarios_min_return": "成本情景最低收益",
+    "cost_scenarios_max_return": "成本情景最高收益",
+    "median_return": "个股收益中位数",
+    "advancing": "上涨家数",
+    "cagr": "年化收益",
+    "baseline_accuracy": "基准准确率",
+    "baseline_f1": "基准 F1",
+    "auc": "AUC",
+    "f1": "F1",
+    "n_folds": "时间折数",
+    "n_samples": "有效样本",
+    "latest_proba_up": "最新上涨概率估计",
+    "annual_volatility": "年化波动率",
+    "var_95": "单日 95% VaR",
+    "cvar_95": "单日 95% CVaR",
+    "comparison_n": "比较组数",
+    "comparison_min_return": "最低累计收益",
+    "comparison_max_return": "最高累计收益",
+    "train_days": "训练日数",
+    "oos_days": "样本外交易日数",
+    "max_weight": "最大单股权重",
+    "treated_pre": "处理组干预前日均收益",
+    "treated_post": "处理组干预后日均收益",
+    "control_pre": "对照组干预前日均收益",
+    "control_post": "对照组干预后日均收益",
+    "n_treated": "处理组证券数",
+    "n_control": "对照组证券数",
+    "pre_days": "干预前交易日数",
+    "post_days": "干预后交易日数",
+    "did_hac_std_error": "日收益差 HAC 标准误",
+    "did_hac_p_value": "日收益差 HAC 双侧 p 值",
+    "hac_lags": "HAC 滞后阶数",
+    "pretrend_slope": "干预前收益差趋势斜率（每交易日）",
+    "pretrend_std_error": "趋势斜率标准误",
+    "pretrend_p_value": "干预前趋势检验 p 值",
+    "placebo_date": "时间安慰剂分界日",
+    "placebo_did": "干预前安慰剂 DID",
+    "placebo_std_error": "安慰剂标准误",
+    "placebo_p_value": "安慰剂双侧 p 值",
+    "permutation_count": "标签置换总数",
+    "permutation_extreme_count": "绝对效应不小于观测值的组数",
+    "permutation_share": "双侧置换占比",
+    "largest_contributor": "最大风险贡献标的",
+    "largest_risk_share": "最大风险贡献占比",
+}
+RATES = (
+    "_return", "_drawdown", "ann_vol", "_volatility", "cost_total", "accuracy",
+    "cagr", "latest_proba_up", "var_95", "spread", "_car", "_risk_share",
+    "_weight", "_risk_contribution", "permutation_share",
+)
+
+
+def _measure(key: str, value: object) -> str:
+    """Format a stored metric without rounding a small nonzero value to zero.
+
+    Args:
+        key: Metric name, including any strategy or factor prefix.
+        value: Scalar metric in the tool's original units.
+
+    Returns:
+        A Markdown cell with decimal or percentage units.
+    """
+    if value is None:
+        return "未定义"
+    if isinstance(value, float):
+        if key == "spread" or re.search(r"group_\d+$", key):
+            return f"{value:.4%}" if not value or abs(value) >= 1e-6 else f"{value * 100:.3g}%"
+        if key.endswith(RATES):
+            return f"{value:.2%}" if not value or abs(value) >= 0.001 else f"{value * 100:.3g}%"
+        return f"{value:.4f}" if not value or abs(value) >= 0.0001 else f"{value:.4g}"
+    return str(value).replace("|", "｜").replace("\n", " ")
+
+
+def _label(key: str) -> str:
+    """Localize known metrics and deterministic strategy identifiers.
+
+    Args:
+        key: A metric key, signal identifier or scenario name.
+
+    Returns:
+        A Chinese label, preserving unknown identifiers verbatim.
+    """
+    if key in LABELS:
+        return LABELS[key]
+    if key == "Buy_and_hold":
+        return "买入持有"
+    if match := re.fullmatch(r"MA_(\d+)_(\d+)", key):
+        return f"{match[1]}/{match[2]} 双均线"
+    if match := re.fullmatch(r"Momentum_(\d+)", key):
+        return f"{match[1]} 日动量"
+    if match := re.fullmatch(r"cost_([\d.]+)x", key):
+        return f"{float(match[1]):g} 倍成本"
+    if match := re.fullmatch(r"group_(\d+)", key):
+        return f"第 {match[1]} 组"
+    if key.endswith("_risk_share"):
+        return f"{key.removesuffix('_risk_share')} · 波动风险贡献占比"
+    if key.endswith("_risk_contribution"):
+        return f"{key.removesuffix('_risk_contribution')} · 年化波动贡献"
+    for suffix in ("total_return", "max_drawdown", "ann_vol", "turnover_total"):
+        if key.endswith("_" + suffix):
+            return f"{_label(key.removesuffix('_' + suffix))} · {LABELS[suffix]}"
+    return key
+
+
+def _table(headers: list[str], rows: list[list[str]]) -> list[str]:
+    """Build a Markdown table with right-aligned numeric columns.
+
+    Args:
+        headers: Display labels in column order.
+        rows: Formatted cells in the same order, one list per observation.
+
+    Returns:
+        Table lines separated from any subsequent paragraph by a blank line.
+    """
+    alignment = ["---"] + ["---:"] * (len(headers) - 1)
+    return ["| " + " | ".join(row) + " |" for row in [headers, alignment, *rows]] + [""]
+
+
+def _cells(metrics: dict, keys: tuple[str, ...], prefix: str = "") -> list[str]:
+    return [_measure(key, metrics.get(prefix + key)) for key in keys]
+
+
+def _factor_tables(item: dict) -> list[str]:
+    """Align correlation tests and gross quantile returns by horizon and factor.
+
+    Args:
+        item: Single-factor or aligned comparison result, including legacy scalar horizons.
+
+    Returns:
+        Markdown lines preserving each window, group and available test statistic.
+    """
+    metrics = item["metrics"]
+    params = item["provenance"]["parameters"]
+    names = {"momentum": "动量", "low_volatility": "低波动", "composite": "等权复合"}
+    horizons = params.get("horizons")
+    factors = [params["factor"]] if "factor" in params else names
+    groups = sorted({int(match[1]) for key in metrics if (match := re.search(r"group_(\d+)$", key))})
+    correlations = []
+    returns = []
+    for horizon in sorted(horizons or [params["horizon"]]):
+        for factor in factors:
+            prefix = "" if "factor" in params else f"{factor}_"
+            if horizons:
+                prefix += f"{horizon}d_"
+            if prefix + "ic" not in metrics:
+                continue
+            label = [f"{horizon} 日", names[factor]]
+            count = metrics.get(prefix + "n_days", metrics.get("n_days"))
+            row = [*label, str(count), *_cells(metrics, ("ic", "rank_ic"), prefix)]
+            if horizons:
+                row.extend(_cells(metrics, ("nw_lags", "ic_nw_t"), prefix))
+            correlations.append(row)
+            keys = tuple(f"group_{number}" for number in groups) + ("spread",)
+            returns.append(label + _cells(metrics, keys, prefix))
+
+    tests = ["NW 滞后", "IC 均值 t 值"] if horizons else []
+    group_labels = [f"第 {number} 组" for number in groups]
+    method = "期限指未来交易日数。IC 为因子与后续收益的截面相关系数，Rank IC 使用截面排名。"
+    if horizons:
+        method = item["summary"].rstrip("。") + "。"
+    return [
+        f"### 因子检验 · 回看 {params['lookback']} 个交易日",
+        "",
+        method,
+        "",
+        *_table(["期限", "因子", "有效日", "平均 IC", "平均 Rank IC", *tests], correlations),
+        "**分组毛收益**　按因子值从低到高分组，末列为最高组减最低组，未扣交易费用。",
+        "",
+        *_table(["期限", "因子", *group_labels, "高减低"], returns),
+    ]
+
+
+def _prediction_table(items: list[dict]) -> list[str]:
+    """Combine training and independent scoring only when their evidence matches.
+
+    Args:
+        items: Successful training and scoring calls in task order.
+
+    Returns:
+        One row per horizon plus any independent or nonmatching re-evaluation.
+    """
+    trained = {
+        ref["id"]: item
+        for item in items if item["tool"] == "train_predictor"
+        for ref in item["artifacts"] if ref["type"] == "predictions"
+    }
+    rows = []
+    verified = []
+    keys = (
+        "n_folds", "n_samples", "auc", "f1", "baseline_f1",
+        "accuracy", "baseline_accuracy", "latest_proba_up",
+    )
+    for item in items:
+        source = item["provenance"]
+        params = source["parameters"]
+        horizon = params.get("horizon", source.get("horizon"))
+        label = f"{horizon} 日" if horizon else "未标期限"
+        if item["tool"] == "evaluate_predictor":
+            original = trained.get(params["artifact_id"])
+            if original and item["metrics"].items() <= original["metrics"].items():
+                verified.append(label)
+                continue
+            label += "复核"
+        rows.append([label, *_cells(item["metrics"], keys)])
+
+    headers = ["期限", "折数", "样本数", "AUC", "F1", "基准 F1", "准确率", "基准准确率", "最新上涨概率"]
+    lines = [
+        "### 量价逻辑回归 · 样本外预测",
+        "",
+        "采用扩张窗口。未来相应交易日的复权收盘价高于当日记为上涨，预测概率达到 50% 判涨。"
+        "基准取各折训练集的多数类别。",
+        "",
+        *_table(headers, rows),
+    ]
+    if verified:
+        lines.extend([f"{'、'.join(verified)}的样本外指标均已从预测明细复算，结果一致。", ""])
+    return lines
+
+
+def _did_tables(item: dict) -> list[str]:
+    """Report the balanced stock-panel model and diagnostics in basis points.
+
+    Args:
+        item: Daily return DID with specified symbols and an intervention date.
+
+    Returns:
+        Group means, uncertainty, trend and placebo tests, and available permutations.
+    """
+    metrics = item["metrics"]
+    params = item["provenance"]["parameters"]
+
+    def basis_points(key: str) -> str:
+        value = metrics[key]
+        return _measure("bp", value * 10_000 if value is not None else None)
+
+    means = [
+        [name, str(metrics[f"n_{group}"]), basis_points(f"{group}_pre"), basis_points(f"{group}_post")]
+        for group, name in (("treated", "处理组"), ("control", "对照组"))
+    ]
+    tests = [
+        ("股票日 HC1", "did", "std_error", "p_value"),
+        (f"日均组间差 HAC（滞后 {metrics['hac_lags']} 日）", "did", "did_hac_std_error", "did_hac_p_value"),
+        ("干预前趋势（基点/交易日）", "pretrend_slope", "pretrend_std_error", "pretrend_p_value"),
+        (f"时间安慰剂（{metrics['placebo_date']}）", "placebo_did", "placebo_std_error", "placebo_p_value"),
+    ]
+    results = [
+        [name, basis_points(estimate), basis_points(error), _measure(p, metrics[p])]
+        for name, estimate, error, p in tests
+    ]
+    before = f"干预前日均（{metrics['pre_days']} 日）"
+    after = f"干预后日均（{metrics['post_days']} 日）"
+    lines = [
+        "### 双重差分与安慰剂检验",
+        "",
+        f"处理组为 {'、'.join(params['treated_symbols'])}，其余为对照组。"
+        f"自 {params['intervention_date']} 起计入干预后，共 {metrics['n_obs']} 条股票日观测。",
+        "",
+        "各组等权。日简单收益与标准误均以基点计（1 基点 = 0.01%），前趋势按每交易日计。",
+        "",
+        *_table(["分组", "证券数", before, after], means),
+        *_table(["检验", "估计值", "标准误", "双侧 p 值"], results),
+    ]
+    if "permutation_count" in metrics:
+        lines.extend([
+            f"同规模标签置换中，{metrics['permutation_extreme_count']} / {metrics['permutation_count']} 组"
+            f"的绝对效应不小于观测值，占 **{metrics['permutation_share']:.2%}**。",
+            "",
+        ])
+    return lines
+
+
+def _portfolio_tables(item: dict) -> list[str]:
+    """Separate portfolio performance from constituent volatility contributions.
+
+    Args:
+        item: Daily risk attribution or one-time minimum-variance allocation.
+
+    Returns:
+        Evaluation periods, policy, and all available portfolio and constituent metrics.
+    """
+    source = item["provenance"]
+    metrics = item["metrics"]
+    weights = source["portfolio_weights"]
+    is_allocation = item["tool"] == "evaluate_allocation"
+    if is_allocation:
+        variants = (("min_variance_", "最小方差"), ("equal_weight_", "等权"))
+        keys = ("total_return", "max_drawdown", "ann_vol")
+        rows = [[name, *_cells(metrics, keys, prefix)] for prefix, name in variants]
+        lines = [
+            "### 组合配置 · 样本外表现",
+            "",
+            f"训练期 {source['train_start']} 至 {source['train_end']}（{metrics['train_days']} 日）。"
+            f"对 {metrics['n_symbols']} 只股票仅估计一次最小方差权重，非负满仓，"
+            f"单股上限 {source['parameters']['max_weight']:.2%}，实际最高权重 {metrics['max_weight']:.2%}。",
+            "",
+            f"样本外 {source['oos_start']} 至 {source['oos_end']}（{metrics['oos_days']} 日）。"
+            "两组按日恢复冻结目标权重，以毛收益比较。",
+            "",
+            *_table(["组合", "累计毛收益", "最大回撤", "年化波动率"], rows),
+        ]
+        headers = ["证券", "最小方差权重", "风险贡献占比", "等权权重", "等权风险贡献占比"]
+    else:
+        policy = "固定权重" if source["parameters"].get("weights") else "等权"
+        lines = [
+            f"### {policy}组合 · 年化波动率归因",
+            "",
+            f"{source['common_start']} 至 {source['common_end']} 共 {metrics['n_days']} 个共同收益日。"
+            f"年化波动率 **{metrics['annual_volatility']:.2%}**，贡献最大的是 "
+            f"{metrics['largest_contributor']}（{metrics['largest_risk_share']:.2%}）。",
+            "",
+        ]
+        headers = ["证券", "目标权重", "年化波动贡献", "风险贡献占比"]
+
+    if len(weights) > 10:
+        return lines + ["完整分股风险贡献见归因明细附件。", ""]
+    constituents = []
+    for symbol, weight in weights.items():
+        share = metrics[f"{symbol}_risk_share"]
+        row = [symbol, f"{weight:.2%}"]
+        if is_allocation:
+            control = metrics[f"equal_weight_{symbol}_risk_share"]
+            row.extend([f"{share:.2%}", f"{1 / len(weights):.2%}", f"{control:.2%}"])
+        else:
+            contribution = metrics[f"{symbol}_risk_contribution"]
+            row.extend([f"{contribution:.2%}", f"{share:.2%}"])
+        constituents.append(row)
+    return lines + _table(headers, constituents)
+
+
+def _strategy_tables(items: list[dict]) -> list[str]:
+    """Stack comparable industry and strategy rows under shared trading assumptions.
+
+    Args:
+        items: Strategy comparisons with per-variant metrics.
+
+    Returns:
+        Net performance and within-industry return ranges.
+    """
+    rows = []
+    spreads = []
+    keys = ("total_return", "max_drawdown", "ann_vol", "turnover_total")
+    for item in items:
+        industry = item["industry"] or "本样本"
+        metrics = item["metrics"]
+        for key in metrics:
+            if key.endswith("_total_return"):
+                strategy = key.removesuffix("_total_return")
+                rows.append([industry, _label(strategy), *_cells(metrics, keys, strategy + "_")])
+        spread = metrics["comparison_max_return"] - metrics["comparison_min_return"]
+        spreads.append(f"{industry} {spread * 100:.2f} 个百分点")
+    return [
+        "### 策略费后表现",
+        "",
+        "各样本内最高与最低累计收益之差为" + "，".join(spreads) + "。",
+        "",
+        *_table(["样本", "策略", "累计收益", "最大回撤", "年化波动率", "累计换手（倍）"], rows),
+    ]
+
+
+def _cost_table(items: list[dict]) -> list[str]:
+    """Compare cost scenarios, retaining both performance and drawdown for every grid point.
+
+    Args:
+        items: Cost tests with the same set of multipliers.
+
+    Returns:
+        One row per strategy with the highest-minus-lowest cost return difference.
+    """
+    levels = sorted(items[0]["provenance"]["parameters"]["cost_multipliers"])
+    headers = ["样本", "策略", *(f"{level:g} 倍" for level in levels), "收益变化（百分点）"]
+    rows = []
+    for item in items:
+        metrics = item["metrics"]
+        row = [item["industry"] or "本样本", _label(item["provenance"]["strategy_label"])]
+        for level in levels:
+            values = _cells(metrics, ("total_return", "max_drawdown"), f"cost_{level}x_")
+            row.append(" / ".join(values))
+        delta = metrics[f"cost_{levels[-1]}x_total_return"] - metrics[f"cost_{levels[0]}x_total_return"]
+        rows.append([*row, f"{delta * 100:+.2f}"])
+    return [
+        "### 交易成本冲击",
+        "",
+        f"各档列示 **累计收益 / 最大回撤**。收益变化按 {levels[-1]:g} 倍成本减 {levels[0]:g} 倍成本计算。",
+        "",
+        *_table(headers, rows),
+    ]
+
+
+def _result_lines(item: dict) -> list[str]:
+    """Render a single study, preserving full precision for custom analysis.
+
+    Args:
+        item: Successful result with optional industry label.
+
+    Returns:
+        The method-specific section or a complete generic metric table.
+    """
+    tool = item["tool"]
+    metrics = item["metrics"]
+    source = item["provenance"]
+    if tool in {"analyze_factor", "compare_factors"}:
+        return _factor_tables(item)
+    if tool in {"risk_attribution", "evaluate_allocation"}:
+        return _portfolio_tables(item)
+    if tool == "estimate_did" and "n_treated" in metrics and source["parameters"].get("treated_symbols"):
+        return _did_tables(item)
+
+    label = f"{item['industry']} · " if item["industry"] else ""
+    lines = [f"### {label}{item['summary']}", ""]
+    if "excess_return" in metrics:
+        spread = metrics["excess_return"] * 100
+        relation = "高于" if spread > 0 else "低于"
+        conclusion = f"策略累计收益{relation}费后持有基准 **{abs(spread):.2f} 个百分点**。"
+        if abs(spread) < 0.005:
+            conclusion = "策略累计收益与费后持有基准相差不到 0.005 个百分点。"
+        lines.extend([conclusion, ""])
+    if metrics:
+        rows = []
+        for key, value in metrics.items():
+            if key == "cum_return" and "total_return" in metrics:
+                continue
+            if tool == "execute_python":
+                rows.append([key, str(value)])
+            else:
+                rows.append([_label(key), _measure(key, value)])
+        lines.extend(_table(["指标", "结果"], rows))
+    return lines
+
+
+def render_sections(tasks: list[dict]) -> list[str]:
+    """Group repeated calls into comparable tables and retain every source citation.
+
+    Args:
+        tasks: The reviewed tasks, in reporting order.
+
+    Returns:
+        Markdown sections with each task and contributing tool listed once.
+    """
+    lines = []
+    groups: dict[tuple, list[dict]] = {}
+    citations = []
+    for task in tasks:
+        results = [item for item in task["results"] if item["status"] == "success"]
+        for item in results:
+            tool = item["tool"]
+            source = item["provenance"]
+            if task["objective"] == "prepare":
+                if tool == "select_industry":
+                    codes = "、".join(source["universe"])
+                    lines.extend([f"**{task['industry']}样本**　{item['summary']}。{codes}", ""])
+                continue
+            key = ("single", len(groups))
+            if tool in {"train_predictor", "evaluate_predictor"}:
+                key = ("prediction", item["task_id"])
+            if tool == "compare_strategies" and any(k.endswith("_ann_vol") for k in item["metrics"]):
+                key = (tool,)
+            if tool == "transaction_cost_test":
+                levels = tuple(sorted(source["parameters"]["cost_multipliers"]))
+                if all(f"cost_{level}x_total_return" in item["metrics"] for level in levels):
+                    key = (tool, levels)
+            groups.setdefault(key, []).append({**item, "industry": task.get("industry")})
+
+        if results:
+            calls = dict.fromkeys(f"`{item['task_id']}` · `{item['tool']}`" for item in results)
+            label = f"{task['industry']}　" if task.get("industry") else ""
+            citations.append(f"- {label}" + "，".join(calls))
+
+    renderers = {
+        "prediction": _prediction_table,
+        "compare_strategies": _strategy_tables,
+        "transaction_cost_test": _cost_table,
+    }
+    for key, items in groups.items():
+        renderer = renderers.get(key[0])
+        lines.extend(renderer(items) if renderer else _result_lines(items[0]))
+    return [*lines, "### 证据引用", "", *citations, ""]

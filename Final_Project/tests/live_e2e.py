@@ -177,10 +177,10 @@ class LiveDashboard(logging.Handler):
             require("## 研究结果" in transcript, "缺少研究报告")
             require(all(t["status"] == "SUCCEEDED" for t in reply["tasks"]), "任务图未完成")
             expected = {"Planner", "Reviewer", "Report"}
-            if question == CUSTOM:
+            if question == CUSTOM or any(node["agent"] == "Code" for node in reply["tasks"]):
                 expected.update({"Tool", "Code"})
         else:
-            require(question == FOLLOWUP, "没有实际执行研究")
+            require(bool(reply.get("based_on")), "没有实际执行研究或引用既有证据")
             expected = {"Research"}
         self._verify_receipts(start, expected)
         print(conversation, reply["run_id"], [item["agent_role"] for item in self.calls[start:]])

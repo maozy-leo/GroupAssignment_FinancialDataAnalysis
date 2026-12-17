@@ -131,7 +131,11 @@ def _local(query: str, end: str) -> dict:
     elif any(word in query for word in ("基准", "表现", "持有", "收益", "波动", "回撤")):
         patch["mode"] = "baseline"
 
-    for label, name in (("滑点", "slippage_bps"), ("佣金", "commission_bps")):
+    for label, name in (
+        ("滑点", "slippage_bps"),
+        ("佣金", "commission_bps"),
+        ("(?:卖出税费|印花税)", "sell_tax_bps"),
+    ):
         pattern = label + r"\s*(?:改为|改成|调整到|调整为|设为|为)?\s*(\d+(?:\.\d+)?)\s*(?:bp|个?基点)"
         if cost := re.search(pattern, query, re.I):
             patch[name] = float(cost[1])

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from graphlib import CycleError, TopologicalSorter
 import re
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 
 import pandas as pd
 from pydantic import Field, model_validator
@@ -12,6 +12,7 @@ from pydantic import Field, model_validator
 from financial_core.data import MarketDataStore, date_range, market_connection
 from financial_core.selection import SECTORS
 from research_tools.contracts import StrictModel, Variant
+from research_tools.strategies import Multiplier
 
 from .model import Model
 from .planner import _local, _resolve_symbol
@@ -41,13 +42,23 @@ class Scope(StrictModel):
     variants: list[Variant] = Field(default_factory=list, max_length=12)
     lookback: int = Field(default=20, ge=2, le=500)
     horizon: int = Field(default=5, ge=1, le=30)
+    horizons: list[Annotated[int, Field(ge=1, le=120)]] = Field(default_factory=list, max_length=12)
+    groups: int | None = Field(default=None, ge=2, le=20)
+    include_composite: bool = False
     factor: Literal["low_volatility", "momentum"] = "low_volatility"
     direction: Literal["enter", "exit"] = "enter"
     window: int = Field(default=20, ge=0, le=60)
     commission: float = Field(default=0.0003, ge=0, le=0.05)
     slippage: float = Field(default=0.0002, ge=0, le=0.05)
     sell_tax: float = Field(default=0.001, ge=0, le=0.05)
+    cost_multipliers: list[Multiplier] = Field(
+        default_factory=lambda: [1.0, 2.0, 3.0],
+        min_length=2,
+        max_length=20,
+    )
     rebalance: Literal["daily", "weekly", "monthly"] = "daily"
+    max_weight: float = Field(default=1.0, gt=0, le=1)
+    oos_start: str | None = None
 
 
     @model_validator(mode="after")
@@ -62,6 +73,14 @@ class Scope(StrictModel):
             raise ValueError("股票池中存在重复标的")
         if self.industries and (self.universe or len(set(self.industries)) != len(self.industries)):
             raise ValueError("分行业抽样和指定证券不可混用，行业不可重复")
+        if len(set(self.horizons)) != len(self.horizons):
+            raise ValueError("预测期限不得重复")
+        if len(set(self.cost_multipliers)) != len(self.cost_multipliers):
+            raise ValueError("成本倍数不得重复")
+        if self.oos_start:
+            date_range(self.oos_start, self.end)
+            if self.oos_start <= self.start:
+                raise ValueError("样本外起始日必须晚于估计样本起始日")
         return self
 
 
@@ -119,6 +138,10 @@ class Design(StrictModel):
         for task in self.tasks:
             if task.industry and task.industry not in self.scope.industries:
                 raise ValueError("不能访问研究范围外的行业")
+            if any(by_id[parent].industry != task.industry for parent in task.parents):
+                raise ValueError("各行业的任务不能读写其他行业的行情")
+            if task.objective == "prediction" and any(day > 30 for day in self.scope.horizons):
+                raise ValueError("机器学习预测期须在 1 至 30 个交易日内")
             if task.objective == "did" and not (
                 self.scope.intervention_date and self.scope.treated_symbols
                 and set(self.scope.treated_symbols) < set(self.scope.universe)
@@ -126,6 +149,9 @@ class Design(StrictModel):
                 raise ValueError("DID 需要指定处理组、对照标的和干预日期")
         if all(task.objective == "prepare" for task in self.tasks):
             raise ValueError("研究缺少分析目标")
+        if self.scope.industries and any(task.industry for task in self.tasks):
+            if {task.industry for task in self.tasks} != set(self.scope.industries):
+                raise ValueError("分行业规划须完整覆盖所有行业")
         return self
 
 
@@ -186,6 +212,10 @@ def _objectives(text: str, previous: list[Objective]) -> list[Objective]:
     """
     if re.search("DID|双重差分", text, re.I):
         return ["did"]
+    if "逻辑回归" in text and "预测" in text and "量价" in text:
+        return ["prediction"]
+    if "最小方差" in text and "样本外" in text:
+        return ["allocation"]
     if any(word in text for word in ("自定义", "定制", "编写代码", "连续", "中性化", "RSI", "MACD", "回归")):
         return ["custom"]
     if "戴帽" in text or "摘帽" in text:
@@ -208,7 +238,7 @@ def _objectives(text: str, previous: list[Objective]) -> list[Objective]:
         goals.append("sensitivity")
     if "压力" in text:
         goals.append("stress")
-    if re.search("成本|手续费", text) and re.search("不同|影响|敏感|测试", text):
+    if re.search("成本|手续费", text) and re.search("不同|影响|敏感|测试|检验|倍", text):
         goals.append("costs")
     if not goals and re.search("持有|表现|走势|行情|收益", text):
         goals.append("performance")
@@ -217,6 +247,44 @@ def _objectives(text: str, previous: list[Objective]) -> list[Objective]:
     elif "风险" in text:
         goals.append("risk")
     return goals or previous or ["performance"]
+
+
+def _study_options(text: str) -> dict:
+    """Extract numerical grids and holdout constraints stated in a question.
+
+    Args:
+        text: Current question with decimal multipliers and session counts.
+
+    Returns:
+        Only explicit fields, suitable for merging with an earlier design.
+    """
+    options = {}
+    separator = r"\s*(?:、|,|，|和|及|与)\s*"
+    number = r"\d+(?:\.\d+)?"
+    costs = re.search(
+        rf"成本[^\d。]{{0,12}}({number}(?:{separator}{number})+)\s*倍", text
+    )
+    if costs:
+        options["cost_multipliers"] = [float(item) for item in re.findall(number, costs[1])]
+    horizons = re.search(
+        rf"(?:未来|预测期[为是]?|预测)\s*(\d+(?:{separator}\d+)*)\s*个?(?:交易)?[日天]", text
+    )
+    if horizons:
+        days = [int(item) for item in re.findall(r"\d+", horizons[1])]
+        options["horizons"] = days
+        if days[0] <= 30:
+            options["horizon"] = days[0]
+    if "因子" in text and (groups := re.search(r"(\d+|[二三四五六七八九十])\s*组", text)):
+        token = groups[1]
+        options["groups"] = int(token) if token.isdigit() else "一二三四五六七八九十".index(token) + 1
+    if "因子" in text and re.search(r"等权(?:合成|复合)|(?:复合|合成)因子", text):
+        options["include_composite"] = True
+    if cap := re.search(r"(?:单股|单只)[^\d，。]{0,10}(\d+(?:\.\d+)?)\s*[%％]", text):
+        options["max_weight"] = float(cap[1]) / 100
+    split = re.search(r"(\d{4}-\d{2}-\d{2})\s*(?:起|开始)(?:作为|为)?样本外", text)
+    if split:
+        options["oos_start"] = split[1]
+    return options
 
 
 def _local_scope(text: str, previous: dict, cutoff: str) -> Scope:
@@ -259,7 +327,7 @@ def _local_scope(text: str, previous: dict, cutoff: str) -> Scope:
     settings.setdefault("end", cutoff)
     default_start = pd.Timestamp(settings["end"]) - pd.DateOffset(years=2)
     settings.setdefault("start", default_start.date().isoformat())
-    for key in ("commission", "slippage"):
+    for key in ("commission", "slippage", "sell_tax"):
         if f"{key}_bps" in patch:
             settings[key] = patch[f"{key}_bps"] / 10000
     if match := re.search(r"(\d+)\s*日动量", text):
@@ -277,6 +345,7 @@ def _local_scope(text: str, previous: dict, cutoff: str) -> Scope:
     for label, period in (("每日", "daily"), ("每周", "weekly"), ("每月", "monthly")):
         if label in text:
             settings["rebalance"] = period
+    settings.update(_study_options(text))
     return Scope.model_validate(settings)
 
 
@@ -292,19 +361,84 @@ def _bind_assumptions(question: str, scope: Scope, inferred: Design) -> Design:
         A validated design with explicit dates, fees and windows preserved.
     """
     fields = set(inferred.scope.model_fields_set)
-    protected = {"universe", "industries"}
+    protected = {"universe", "industries", *_study_options(question)}
+    if re.search("其他参数不变|其余不变|只把|仅调整", question):
+        return Design(scope=scope, tasks=inferred.tasks)
+    if scope.industries:
+        protected.add("sample_size")
+    if scope.treated_symbols:
+        protected.update({"treated_symbols", "intervention_date"})
+    if re.search("每日|每周|每月", question):
+        protected.add("rebalance")
     if re.search(r"\d{4}-\d{2}-\d{2}|近.+年", question):
         protected.update({"start", "end"})
     if re.search(r"\d+\s*[/／]\s*\d+", question):
         protected.add("variants")
     if re.search(r"\d+\s*日动量", question):
         protected.add("lookback")
-    for label, key in (("滑点", "slippage"), ("佣金", "commission")):
+    for label, key in (
+        ("滑点", "slippage"),
+        ("佣金", "commission"),
+        ("(?:卖出税费|印花税)", "sell_tax"),
+    ):
         if re.search(label + r"[^，。]*\d+(?:\.\d+)?\s*(?:bp|个?基点)", question, re.I):
             protected.add(key)
     overrides = inferred.scope.model_dump(include=fields - protected)
     bound = Scope.model_validate({**scope.model_dump(), **overrides})
     return Design(scope=bound, tasks=inferred.tasks)
+
+
+def _expand_industries(design: Design) -> Design:
+    """Apply a shared model-designed DAG independently to each frozen industry.
+
+    Args:
+        design: Planner response with either a common graph or separate branches.
+
+    Returns:
+        A plan with unambiguous task IDs, parents and per-industry data grants.
+    """
+    groups = design.scope.industries
+    if not groups or any(task.industry for task in design.tasks):
+        return design
+    tasks = []
+    for index, industry in enumerate(groups):
+        names = {node.id: f"group_{index}_{i}" for i, node in enumerate(design.tasks)}
+        for node in design.tasks:
+            fields = node.model_dump()
+            fields.update(
+                id=names[node.id],
+                parents=[names[parent] for parent in node.parents],
+                industry=industry,
+                goal=f"{industry} · {node.goal}"[:500],
+            )
+            tasks.append(Task.model_validate(fields))
+    return Design(scope=design.scope, tasks=tasks)
+
+
+def _scope_methods(question: str, design: Design) -> Design:
+    """Separate cross-sectional predictive power from classifier training.
+
+    Args:
+        question: The unmodified user request.
+        design: Validated model proposal, before industry expansion.
+
+    Returns:
+        The requested factor and risk branches without an unrequested classifier.
+        Explicit training requests remain separate and cannot be dropped.
+    """
+    objectives = {task.objective for task in design.tasks}
+    if not objectives.intersection({"factor", "factors"}):
+        return design
+    explicit_model = re.search(r"逻辑回归|分类|训练|机器学习|预测模型|AUC|F1", question, re.I)
+    attribution = "风险归因" in question and "attribution" not in objectives
+    tasks = []
+    for task in design.tasks:
+        if task.objective == "prediction" and "因子" in question and not explicit_model:
+            continue
+        if task.objective == "risk" and attribution and "归因" in task.goal:
+            task = task.model_copy(update={"objective": "attribution"})
+        tasks.append(task)
+    return Design(scope=design.scope, tasks=tasks)
 
 
 class PlannerAgent:
@@ -332,6 +466,17 @@ class PlannerAgent:
             "prepare 已含预热、行情冻结与缺失检查。coverage 仅用于询问全库覆盖。"
             "同一股票池比较多策略时只建一个 comparison，已含所有策略回测。"
             "一个 costs 可对全部比较组各做一次成本检验。等权风险用 risk。"
+            "有多个行业时只输出一份通用任务图，tasks 的 industry 均省略，系统会按行业展开。"
+            "下列标准能力已内置，请勿拆分为 custom 或重复计算："
+            "factors 一次完成动量、低波动与可选横截面标准化等权合成因子的所有 horizons 的 "
+            "IC、Rank IC、分组收益与图。"
+            "等权风险归因独立用 attribution。因子预测力仅指截面检验，不可附加分类器。"
+            "prediction 只支持一个证券，明确要求分类训练时才使用，一次覆盖所有 horizons 的量价逻辑回归、"
+            "去除越界标签、扩张窗口训练、逐折和基准评估。"
+            "did 含日收益双重差分、干预前趋势、中点安慰剂和图。"
+            "allocation 含最小方差、单股约束，提供 oos_start 时还包含样本外等权对比、"
+            "风险贡献和图，无须另建风险或组合任务。"
+            "保留输入 scope 的数值、样本、费用和窗口，尤其是 horizons 和 cost_multipliers。"
             "scope.strategy 是默认策略，必须保留输入值，绝不能为 null。"
             "仅在单策略任务上填写 tasks[].strategy，其他任务请省略此字段。"
             "无依赖的分析并行，分别直接依赖 prepare。"
@@ -341,13 +486,17 @@ class PlannerAgent:
             {"question": question, "prior": previous, "scope": scope.model_dump(), "cutoff": cutoff},
             Design,
         )
-        if inferred and not scope.industries and inferred.scope.universe == scope.universe:
-            if not inferred.scope.industries and all(task.industry is None for task in inferred.tasks):
-                objectives = [task.objective for task in inferred.tasks]
-                if "event" in objectives and not re.search(r"摘帽|戴帽|\bST\b", question, re.I):
-                    # This tool scans the entire ST universe, outside a custom stock grant.
-                    return self.compose(scope, ["custom"], question), "本地规划"
-                return _bind_assumptions(question, scope, inferred), "模型规划"
+        if (
+            inferred
+            and set(inferred.scope.universe) == set(scope.universe)
+            and set(inferred.scope.industries) == set(scope.industries)
+        ):
+            objectives = [task.objective for task in inferred.tasks]
+            if "event" in objectives and not re.search(r"摘帽|戴帽|\bST\b", question, re.I):
+                # This tool scans the entire ST universe, outside a custom stock grant.
+                return self.compose(scope, ["custom"], question), "本地规划"
+            bound = _bind_assumptions(question, scope, inferred)
+            return _expand_industries(_scope_methods(question, bound)), "模型规划"
 
         previous_goals = list(dict.fromkeys(
             task["objective"] for task in previous.get("tasks", []) if task["objective"] != "prepare"

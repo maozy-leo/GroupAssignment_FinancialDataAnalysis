@@ -146,7 +146,27 @@ def _cross_section_ic(scores: pd.DataFrame, outcomes: pd.DataFrame) -> pd.Series
     values = scores.sub(scores.mean(axis=1), axis=0)
     labels = outcomes.sub(outcomes.mean(axis=1), axis=0)
     scale = np.sqrt(values.pow(2).sum(axis=1) * labels.pow(2).sum(axis=1))
-    return (values * labels).sum(axis=1) / scale.where(scale > 0)
+    varying = scores.max(axis=1).gt(scores.min(axis=1))
+    varying &= outcomes.max(axis=1).gt(outcomes.min(axis=1))
+    return (values * labels).sum(axis=1) / scale.where(varying & scale.gt(0))
+
+
+def _factor_values(close: pd.DataFrame, factor: str, lookback: int) -> pd.DataFrame:
+    """Compute factor values strictly from adjusted marks through the signal close.
+
+    Args:
+        close: Adjusted marks [sessions, symbols], including pre-window history.
+        factor: Higher momentum or lower volatility receives a higher score.
+        lookback: Number of past daily returns in the signal.
+
+    Returns:
+        Scores [sessions, symbols] with incomplete windows left missing.
+    """
+    if factor == "momentum":
+        return returns(close, lookback)
+    if factor == "low_volatility":
+        return -rolling_std(returns(close), lookback)
+    raise ValueError(f"不支持 factor={factor!r}")
 
 
 def factor_analysis(
@@ -183,17 +203,38 @@ def factor_analysis(
     close = market.close.loc[:end]
     if not 2 <= groups <= len(close.columns):
         raise ValueError(f"groups 应在 2 和标的数 {len(close.columns)} 之间，收到 {groups}")
-    if factor == "momentum":
-        values = returns(close, lookback)
-    elif factor == "low_volatility":
-        values = -rolling_std(market.returns.loc[:end], lookback)
-    else:
-        raise ValueError(f"不支持 factor={factor!r}")
-
-    # Form buckets before looking at any future prices. Ties share a bucket.
+    values = _factor_values(close, factor, lookback)
     eligible = values.loc[start:].where(market.tradable)
+    return _score_factor(
+        eligible,
+        close,
+        horizon,
+        groups,
+    )
+
+
+def _score_factor(
+    eligible: pd.DataFrame,
+    close: pd.DataFrame,
+    horizon: int,
+    groups: int,
+) -> dict[str, pd.DataFrame]:
+    """Bucket contemporaneous scores and evaluate their forward simple returns.
+
+    Args:
+        eligible: Signal values [scoring days, symbols] filtered at decision time.
+        close: Marks [sessions, symbols] through the final permitted label date.
+        horizon: Label offset in trading sessions, before filtering any dates.
+        groups: Equal-count group count, with average ranks assigned to ties.
+
+    Returns:
+        Daily diagnostics, stock-level evidence with realization dates, and means.
+    """
+    # Form buckets before looking at any future prices. Ties share a bucket.
     coverage = eligible.count(axis=1)
     scores = eligible.loc[coverage >= groups]
+    ranks = scores.rank(axis=1)
+    bins = ((ranks - 1).mul(groups).div(coverage.loc[scores.index], axis=0) // 1) + 1
     outcomes = (close.shift(-horizon) / close - 1).reindex_like(scores)
     # A missing terminal price for a ranked asset cannot be counted as a zero
     # return, or removed from the group ex post. Exclude the incomplete date.
@@ -202,10 +243,12 @@ def factor_analysis(
     if scores.empty:
         raise ValueError("因子样本不足，请增加股票数量、延长评分期或预热区间")
     outcomes = outcomes.loc[scores.index].where(scores.notna())
-    ranks = scores.rank(axis=1)
-    bins = ((ranks - 1).mul(groups).div(coverage.loc[scores.index], axis=0) // 1) + 1
+    ranks = ranks.loc[scores.index]
+    bins = bins.loc[scores.index]
+    realization = close.index.to_series().shift(-horizon).loc[scores.index]
     daily = pd.DataFrame(
         {
+            "label_date": realization,
             "ic": _cross_section_ic(scores, outcomes),
             "rank_ic": _cross_section_ic(ranks, outcomes.rank(axis=1)),
         }
@@ -223,13 +266,159 @@ def factor_analysis(
             "forward_return": outcomes.stack(),
         }
     ).dropna()
-    summary = daily[["ic", "rank_ic", "spread"]].mean().to_dict()
+    observations["label_date"] = observations.index.get_level_values("date").map(realization)
+    summary = daily.drop(columns="label_date").mean().to_dict()
     summary["n_days"] = int(daily["ic"].count())
     return {
         "metrics": pd.DataFrame([summary]),
         "factor": observations.reset_index(),
         "factor_daily": daily.reset_index(),
     }
+
+
+def compare_factor_horizons(
+    prices: pd.DataFrame,
+    start: str,
+    end: str,
+    horizons: list[int],
+    lookback: int = 20,
+    groups: int = 3,
+    include_composite: bool = False,
+) -> dict[str, pd.DataFrame]:
+    """Compare momentum and low volatility on identical cross sections per horizon.
+
+    Args:
+        prices: Long quotes [observed stock days, fields] with signal warmup.
+        start: First eligible signal date, YYYY-MM-DD.
+        end: Last permitted signal or realization date, YYYY-MM-DD.
+        horizons: Distinct positive future trading-session offsets.
+        lookback: Number of historical daily returns used by both signals.
+        groups: Number of equal-weight buckets, lowest to highest signal.
+        include_composite: Also test the mean of both cross-sectional z scores.
+
+    Returns:
+        Long-form results keyed by factor and horizon. factor_comparison has one
+        row per pair, factor_daily one per usable signal day, and factor one
+        per ranked security per day. Different horizons have different last
+        eligible signal dates. No forward observation enters signal formation.
+    """
+    from .data import date_range, market_panel
+
+    date_range(start, end)
+    if not isinstance(horizons, list) or not horizons or any(
+        type(value) is not int or value < 1 for value in horizons
+    ):
+        raise ValueError(f"horizons 应为正整数列表，收到 {horizons!r}")
+    if len(horizons) != len(set(horizons)):
+        raise ValueError(f"horizons 不可重复，收到 {horizons!r}")
+    if type(lookback) is not int or lookback < 2:
+        raise ValueError(f"lookback 应为至少 2 日的整数，收到 {lookback!r}")
+    if not isinstance(include_composite, bool):
+        raise ValueError(f"include_composite 应为布尔值，收到 {include_composite!r}")
+
+    market = market_panel(prices)
+    close = market.close.loc[:end]
+    if max(horizons) >= len(close.loc[start:]):
+        raise ValueError(f"评分期不足以观察未来 {max(horizons)} 日收益")
+    if type(groups) is not int or not 2 <= groups <= len(close.columns):
+        raise ValueError(f"groups 应在 2 和标的数 {len(close.columns)} 之间，收到 {groups}")
+    scores = {
+        name: _factor_values(close, name, lookback).loc[start:]
+        for name in ("momentum", "low_volatility")
+    }
+    allowed = market.tradable.loc[start:end]
+    for values in scores.values():
+        allowed = allowed & values.notna()
+    scores = {name: values.where(allowed) for name, values in scores.items()}
+    if include_composite:
+        scores["composite"] = (zscore(scores["momentum"]) + zscore(scores["low_volatility"])) / 2
+
+    days: list[pd.DataFrame] = []
+    observations: list[pd.DataFrame] = []
+    for horizon in sorted(horizons):
+        studies = {
+            name: _score_factor(
+                values,
+                close,
+                horizon,
+                groups,
+            )
+            for name, values in scores.items()
+        }
+        # Match all signals within a horizon. A tie can leave a bucket empty.
+        common = close.index
+        for study in studies.values():
+            common = common.intersection(study["factor_daily"].dropna()["date"])
+        if common.empty:
+            raise ValueError(f"未来 {horizon} 日无共同有效截面，请核对历史长度和分组数")
+
+        for name, study in studies.items():
+            for key, outputs in (("factor_daily", days), ("factor", observations)):
+                frame = study[key]
+                kept = frame.loc[frame["date"].isin(common)]
+                outputs.append(kept.assign(factor=name, horizon=horizon))
+
+    daily = pd.concat(days, ignore_index=True)
+    return {
+        "factor_comparison": summarize_factor_days(daily),
+        "factor_daily": daily,
+        "factor": pd.concat(observations, ignore_index=True),
+    }
+
+
+def _ic_mean_test(series: pd.Series, horizon: int) -> tuple[int, float]:
+    """Test zero mean IC using a Bartlett Newey-West long-run variance.
+
+    Args:
+        series: Finite daily IC values [valid dates] in chronological order.
+        horizon: Future return window in trading days.
+
+    Returns:
+        Lag bandwidth and HAC t statistic without finite-sample adjustment.
+        The statistic is undefined with insufficient dates or zero variance.
+
+    Notes:
+        Valid dates are treated as equally spaced. The asymptotic test assumes
+        weakly stationary ICs and allows at least horizon - 1 overlapping lags.
+    """
+    n_days = len(series)
+    lags = max(horizon - 1, int(4 * (n_days / 100) ** (2 / 9)))
+    if n_days <= lags + 1 or series.nunique() < 2:
+        return lags, float("nan")
+
+    residuals = series.to_numpy(dtype=float) - series.mean()
+    variance_sum = residuals @ residuals
+    for lag in range(1, lags + 1):
+        weight = 1 - lag / (lags + 1)
+        variance_sum += 2 * weight * (residuals[:-lag] @ residuals[lag:])
+    if variance_sum <= 0:
+        return lags, float("nan")
+    return lags, float(series.sum() / np.sqrt(variance_sum))
+
+
+def summarize_factor_days(daily: pd.DataFrame) -> pd.DataFrame:
+    """Average usable daily cross sections with equal weight per date.
+
+    Args:
+        daily: Long diagnostics [factor × horizon × signal day, metrics].
+
+    Returns:
+        Summary [factor × horizon, metrics] including effective observation count.
+    """
+    groups = [name for name in daily if name.startswith("group_")]
+    metrics = ["ic", "rank_ic", *groups, "spread"]
+    keys = ["factor", "horizon"]
+    if not groups or not {*keys, *metrics, "date"} <= set(daily):
+        raise ValueError("factor_daily 缺少因子、期限、日期或分组指标")
+    if daily.empty or daily.duplicated([*keys, "date"]).any() or daily[metrics].isna().any().any():
+        raise ValueError("factor_daily 应为非空、无重复且指标完整的有效截面")
+    studies = daily.sort_values("date", kind="stable").groupby(keys, sort=False)
+    summary = studies[metrics].mean()
+    summary.insert(2, "n_days", studies.size())
+    tests = [_ic_mean_test(group["ic"], horizon) for (_, horizon), group in studies]
+    summary["nw_lags"] = [lags for lags, _ in tests]
+    summary["ic_nw_t"] = [value for _, value in tests]
+    return summary.reset_index()
 
 
 def _periods(value: int) -> int:
@@ -465,7 +654,8 @@ def zscore(values: pd.DataFrame) -> pd.DataFrame:
         Standardized scores [days, assets], missing for constant cross sections.
     """
     scale = values.std(axis=1, ddof=0)
-    return values.sub(values.mean(axis=1), axis=0).div(scale.where(scale > 0), axis=0)
+    varying = values.max(axis=1).gt(values.min(axis=1))
+    return values.sub(values.mean(axis=1), axis=0).div(scale.where(varying & scale.gt(0)), axis=0)
 
 
 def winsorize(values: pd.DataFrame, tail: float = 0.01) -> pd.DataFrame:

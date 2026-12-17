@@ -14,7 +14,10 @@ ARTIFACT_FORMATS = {"png", "parquet", "py", "txt", "json", "csv"}
 FIGURE_TITLES = {
     "equity_plot": "累计净值走势",
     "comparison_plot": "不同策略的净值对比",
-    "factor_plot": "因子信息系数随时间的变化",
+    "factor_plot": "因子表现与信息系数",
+    "risk_plot": "组合波动风险贡献",
+    "did_plot": "双重差分与干预前趋势",
+    "prediction_plot": "样本外累计准确率与多数类基准",
 }
 TASK_LABELS = {
     "PENDING": "待安排",

@@ -99,6 +99,31 @@ class Assignment:
 class DataAgent:
     """Own market selection and warmup, granting only a frozen slice to consumers."""
 
+    @staticmethod
+    def _resolve(job: Assignment, request: ToolRequest) -> ToolResult:
+        """Reuse a matching authorized table, including the original stock selection.
+
+        Args:
+            job: Current conversation and task grant.
+            request: Full set of requested data parameters.
+
+        Returns:
+            A freshly bound reference, or a new L2 result when parameters changed.
+        """
+        prior = (job.snapshot or {}).get(request.tool)
+        if not prior or prior["provenance"]["parameters"] != request.inputs:
+            return RESEARCH_REGISTRY.invoke(request, job.context)
+        result = ToolResult.model_validate(prior)
+        result.provenance.update(reused_from=result.run_id, reused_task=result.task_id)
+        result.run_id = job.run_id
+        result.task_id = job.task_id
+        if request.tool == "prepare_dataset":
+            result.summary = "复用本对话已冻结的同口径行情"
+        for ref in result.artifacts:
+            job.context.refs[ref.id] = ref.model_dump()
+        return result
+
+
     def run(self, job: Assignment) -> list[ToolResult]:
         """Prepare and inspect data through the data-only L2 surface.
 
@@ -123,7 +148,7 @@ class DataAgent:
                 "start": scope.start,
                 "size": scope.sample_size,
             })
-            sample = RESEARCH_REGISTRY.invoke(selection, job.context)
+            sample = self._resolve(job, selection)
             if sample.error:
                 return [sample]
             results.append(sample)
@@ -135,21 +160,7 @@ class DataAgent:
             "warmup": warmup,
             "include_fundamentals": "custom" in objectives,
         }
-        prior = job.snapshot
-        if prior and prior["provenance"]["parameters"] == params:
-            prepared = ToolResult.model_validate(prior)
-            prepared.provenance = {
-                **prepared.provenance,
-                "reused_from": prepared.run_id,
-                "reused_task": prepared.task_id,
-            }
-            prepared.run_id = job.run_id
-            prepared.task_id = job.task_id
-            prepared.summary = "复用本对话已冻结的同口径行情"
-            for ref in prepared.artifacts:
-                job.context.refs[ref.id] = ref.model_dump()
-        else:
-            prepared = RESEARCH_REGISTRY.invoke(job.request("prepare_dataset", params), job.context)
+        prepared = self._resolve(job, job.request("prepare_dataset", params))
         if prepared.error:
             return [*results, prepared]
         request = job.request("inspect_dataset", {"dataset_id": job.reference("prices")})
@@ -245,6 +256,8 @@ def _strategy_inputs(job: Assignment, step: Step) -> dict:
         params.update(_strategies(job)[0])
     if step.tool == "parameter_sensitivity" and len(scope.variants) > 1:
         params["variants"] = [item.model_dump() for item in scope.variants]
+    if step.tool in {"transaction_cost_test", "evaluate_strategy", "stress_test"}:
+        params["cost_multipliers"] = scope.cost_multipliers
     return params
 
 
@@ -276,9 +289,18 @@ def _inputs(job: Assignment, step: Step) -> dict:
     }:
         params.update(_strategy_inputs(job, step))
     elif tool in {"analyze_factor", "compare_factors"}:
-        params.update(lookback=scope.lookback, horizon=scope.horizon)
+        params.update(lookback=scope.lookback, groups=scope.groups)
+        if tool == "compare_factors" and (scope.horizons or scope.include_composite):
+            params["horizons"] = scope.horizons or [scope.horizon]
+            params["include_composite"] = scope.include_composite
+        else:
+            params["horizon"] = scope.horizon
         if tool == "analyze_factor":
             params["factor"] = scope.factor
+    elif tool in {"optimize_portfolio", "evaluate_allocation"}:
+        params["max_weight"] = scope.max_weight
+        if tool == "evaluate_allocation":
+            params["oos_start"] = scope.oos_start
     elif tool == "train_predictor":
         params["horizon"] = scope.horizon
     elif tool == "estimate_did":
@@ -307,6 +329,8 @@ class ToolAgent:
             Ordered L2 calls. An empty list delegates to Code Agent.
         """
         direct = DIRECT.get(job.task.objective)
+        if direct == "analyze_risk" and "归因" in job.task.goal and "归因" in job.question:
+            direct = "risk_attribution"
         catalog = {
             item["name"]: item for item in RESEARCH_REGISTRY.catalog()
             if item["category"] != "data"
@@ -319,14 +343,26 @@ class ToolAgent:
         if direct in catalog:
             if direct in {"backtest_strategy", "transaction_cost_test", "stress_test"}:
                 return [Step(tool=direct, inputs=spec) for spec in _strategies(job)]
-            steps = [Step(tool=direct)]
+            scope = job.design.scope
+            if direct == "optimize_portfolio" and scope.oos_start:
+                return [Step(tool="evaluate_allocation")]
             if direct == "train_predictor":
-                steps.append(Step(tool="evaluate_predictor"))
-            return steps
+                steps = []
+                for horizon in scope.horizons or [scope.horizon]:
+                    steps.append(Step(tool=direct, inputs={"horizon": horizon}))
+                    steps.append(Step(tool="evaluate_predictor"))
+                return steps
+            if direct == "analyze_factor" and scope.horizons:
+                return [
+                    Step(tool=direct, inputs={"horizon": horizon})
+                    for horizon in scope.horizons
+                ]
+            return [Step(tool=direct)]
         composition = self.model.decide(
             "Tool",
             "优先选一个完全匹配的高级工具，其次组合多步。无法完整满足时返回空 steps 转交 Code。"
-            "inputs 仅填方法参数，数据与日期由系统绑定。不得以近似方法替代指定算法。",
+            "inputs 仅填方法参数，系统自动绑定数据与日期，不得填写 dataset_id、artifact_id、"
+            "universe、start、end。不得以近似方法替代指定算法。",
             {
                 "goal": job.task.goal,
                 "question": job.question,
@@ -403,6 +439,12 @@ class ToolAgent:
                 if inputs["strategy"] == "moving_average_cross":
                     label = f"{windows['fast']}/{windows['slow']} 双均线"
                 result.summary = f"{label} · {result.summary}"
+            if step.tool == "evaluate_predictor" and results and not result.error:
+                training = results[-1]
+                if training.tool == "train_predictor":
+                    horizon = training.provenance["parameters"]["horizon"]
+                    result.provenance["horizon"] = horizon
+                    result.summary = f"{horizon} 日 · {result.summary}"
             results.append(result)
             if result.error:
                 break

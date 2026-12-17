@@ -4,19 +4,19 @@ from __future__ import annotations
 
 from dataclasses import asdict
 from itertools import combinations
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 
 import pandas as pd
 from pydantic import Field, model_validator
 
-from financial_core import econometrics, portfolio, risk
+from financial_core import did_diagnostics, portfolio, risk
 from financial_core.data import date_range
 from financial_core.events import study_st
-from financial_core.features import factor_analysis
+from financial_core.features import compare_factor_horizons, factor_analysis, summarize_factor_days
 from financial_core.metrics import evaluate
 from financial_core.performance import baseline, drawdown
 from financial_core.prediction import evaluate_predictions, predict
-from financial_core.visualization import plot_series
+from financial_core.visualization import plot_factor_horizons, plot_risk_attribution, plot_series
 
 from .contracts import StrictModel, Tables
 from .datasets import Day, Reference, Sample, Selection, Symbol, Universe, select
@@ -201,7 +201,7 @@ def analyze_risk(params: Allocation, call: Experiment) -> str:
     return f"已独立测量股票池{policy}组合风险，VaR 与 CVaR 按损失方向列示"
 
 
-@RESEARCH_REGISTRY.register("risk", ("attribution",))
+@RESEARCH_REGISTRY.register("risk", ("attribution", "risk_plot"))
 def risk_attribution(params: Allocation, call: Experiment) -> str:
     """将组合年化波动分解为各资产的风险贡献和占比。
 
@@ -213,14 +213,24 @@ def risk_attribution(params: Allocation, call: Experiment) -> str:
         Description of the volatility decomposition.
     """
     matrix = select(params, call).returns(call)
-    table = risk.risk_attribution(matrix, params.resolve(matrix.columns))
+    weights = params.resolve(matrix.columns)
+    table = risk.risk_attribution(matrix, weights)
     call.tables["attribution"] = table
+    call.provenance["portfolio_weights"] = weights.to_dict()
     call.metrics.update({
+        "n_days": len(matrix),
         "annual_volatility": float(table["risk_contribution"].sum()),
         "largest_contributor": table.loc[table["risk_share"].idxmax(), "symbol"],
         "largest_risk_share": float(table["risk_share"].max()),
     })
-    return "已分解各标的波动风险贡献"
+    if len(weights) <= 10:
+        for row in table.itertuples():
+            call.metrics[f"{row.symbol}_risk_share"] = row.risk_share
+            call.metrics[f"{row.symbol}_risk_contribution"] = row.risk_contribution
+    call.images["risk_plot"] = plot_risk_attribution(table)
+    call.warnings.append("以每日恢复固定权重的毛收益估计样本协方差，未扣费用。")
+    policy = "等权" if params.weights is None else "固定权重"
+    return f"已独立分解股票池{policy}组合年化波动率，列示逐股贡献及占比"
 
 
 Factor = Literal["momentum", "low_volatility"]
@@ -238,6 +248,34 @@ class FactorRequest(FactorSettings):
     """One cross-sectional ranking signal."""
 
     factor: Factor = "momentum"
+
+
+class FactorComparison(FactorSettings):
+    """Compare both signals at one legacy horizon or across a list of horizons."""
+
+    horizons: list[Annotated[int, Field(ge=1, le=120)]] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=12,
+        description="互异的未来交易日数，例如 [1,5,10]，与 horizon 互斥。",
+    )
+    include_composite: bool = Field(
+        default=False,
+        description="仅搭配 horizons，额外检验动量与低波动日截面 z 分数的等权复合因子。",
+    )
+
+
+    @model_validator(mode="after")
+    def check_horizons(self) -> Self:
+        """Reject duplicate or conflicting future return windows."""
+        if self.include_composite and self.horizons is None:
+            raise ValueError("include_composite=True 需要提供 horizons 列表")
+        if self.horizons is not None:
+            if "horizon" in self.model_fields_set:
+                raise ValueError("horizon 与 horizons 不能同时指定")
+            if len(self.horizons) != len(set(self.horizons)):
+                raise ValueError(f"horizons 不能重复，收到 {self.horizons}")
+        return self
 
 
 def _factor(sample: Sample, params: FactorSettings, factor: Factor) -> Tables:
@@ -275,10 +313,16 @@ def _factor_sample(params: FactorSettings, call: Experiment) -> Sample:
         Quotes with the requested signal history and bounded scoring period.
     """
     sample = select(params, call, params.lookback)
-    if sample.prices["symbol"].nunique() < 5:
-        call.warnings.append("截面不足 5 只标的，相关系数易受单只证券影响。")
-    if params.horizon > 1:
-        call.warnings.append("前瞻收益窗口重叠，逐日结果存在序列相关。")
+    count = sample.prices["symbol"].nunique()
+    if count <= 10:
+        call.warnings.append(f"仅 {count} 只标的，截面相关和分组收益易受个股噪声影响。")
+    periods = params.horizons if isinstance(params, FactorComparison) else None
+    if max(periods or [params.horizon]) > 1:
+        call.warnings.append("多日前瞻收益窗口重叠，逐日结果可能序列相关，有效天数不等于独立样本数。")
+    call.warnings.append(
+        "按当日收盘信号从低到高分组，未来各期限的复权毛收益先在组内等权，再跨有效日取均值。"
+        "spread 为最高组减最低组，未扣费用，不代表可实现的交易收益。"
+    )
     return sample
 
 
@@ -308,39 +352,94 @@ def analyze_factor(params: FactorRequest, call: Experiment) -> str:
     return f"已检验 {params.factor} 截面预测能力"
 
 
-@RESEARCH_REGISTRY.register(
-    "factor",
-    ("factor_comparison", "factor_daily", "factor_plot"),
-    components=("analyze_factor",),
-)
-def compare_factors(params: FactorSettings, call: Experiment) -> str:
-    """在共同有效日期上比较动量和低波动因子的相关性及分组收益差。
+def _single_horizon_evidence(daily: pd.DataFrame, call: Experiment) -> None:
+    """Retain the original wide daily fields for callers using scalar horizon.
 
     Args:
-        params: Shared eligibility, lookback and horizon.
-        call: Evidence receiving daily signals and their average statistics.
+        daily: Aligned factor results [factor × eligible day, fields].
+        call: Evidence receiving the legacy field names and daily plot.
 
     Returns:
-        Description of the aligned comparison.
+        None. Publishes the original one-horizon output contract.
     """
-    sample = _factor_sample(params, call)
-    names = ("momentum", "low_volatility")
-    common: list[pd.DataFrame] = []
-    for factor in names:
-        table = _factor(sample, params, factor)["factor_daily"].set_index("date")
-        common.append(table[["ic", "rank_ic", "spread"]].add_prefix(f"{factor}_"))
-    daily = pd.concat(common, axis=1, join="inner").dropna()
-    require_samples(len(daily), 1, "共同有效因子日")
-    call.metrics.update(daily.mean().to_dict())
-    call.metrics["n_days"] = len(daily)
+    metrics = daily.drop(columns=["label_date", "horizon"])
+    frames = [
+        frame.set_index("date").drop(columns="factor").add_prefix(f"{name}_")
+        for name, frame in metrics.groupby("factor", sort=False)
+    ]
+    wide = pd.concat(frames, axis=1)
+    call.metrics.update(wide.mean().to_dict())
+    call.metrics["n_days"] = len(wide)
     call.tables["factor_comparison"] = pd.DataFrame([call.metrics])
-    call.tables["factor_daily"] = daily.reset_index()
+    call.tables["factor_daily"] = wide.reset_index()
     call.images["factor_plot"] = plot_series(
         call.tables["factor_daily"],
         ["momentum_rank_ic", "low_volatility_rank_ic"],
         "Daily rank IC",
     )
-    return "已在共同有效日期比较动量与低波动因子"
+
+
+@RESEARCH_REGISTRY.register(
+    "factor",
+    ("factor_comparison", "factor_daily", "factor", "factor_plot"),
+    capabilities=("multi_horizon_ic", "quantile_returns"),
+    components=("analyze_factor",),
+)
+def compare_factors(params: FactorComparison, call: Experiment) -> str:
+    """按 horizons 比较动量、低波动和可选等权复合因子的 IC、Rank IC、有效天数、分组毛收益并画图。
+
+    Args:
+        params: Shared scope, historical lookback and forward trading horizons.
+        call: Experiment receiving daily and stock-level observations, plus PNG.
+
+    Returns:
+        Methodology of the aligned factor comparison.
+    """
+    sample = _factor_sample(params, call)
+    count = sample.prices["symbol"].nunique()
+    require_samples(count, params.groups or 2, "截面标的数")
+    groups = params.groups or min(3, count)
+    tables = compare_factor_horizons(
+        sample.prices,
+        sample.start,
+        sample.end,
+        horizons=params.horizons or [params.horizon],
+        lookback=params.lookback,
+        groups=groups,
+        include_composite=params.include_composite,
+    )
+    parameters = call.provenance["parameters"]
+    parameters["groups"] = groups
+    if params.horizons is None:
+        parameters.pop("horizons", None)
+        _single_horizon_evidence(tables["factor_daily"], call)
+        return "已在共同有效日期比较动量与低波动因子"
+
+    parameters.pop("horizon", None)
+    call.tables.update(tables)
+    summary = tables["factor_comparison"]
+    for row in summary.to_dict("records"):
+        prefix = f"{row.pop('factor')}_{row.pop('horizon')}d"
+        call.metrics.update({f"{prefix}_{name}": value for name, value in row.items()})
+    call.images["factor_plot"] = plot_factor_horizons(summary)
+    call.warnings.append(
+        "ic_nw_t 检验 IC 均值为零，假设有效日等距且 IC 弱平稳。Newey-West 采用 Bartlett 核，"
+        "滞后取期限减一与 ⌊4(n/100)^(2/9)⌋ 的较大值，未做多重检验校正。"
+    )
+    if summary["ic_nw_t"].isna().any():
+        call.warnings.append("部分样本过短或 IC 方差为零，对应 Newey-West t 值不可用。")
+    names = "动量、低波动"
+    methodology = (
+        f"动量取过去 {params.lookback} 日收益，低波动取同期日收益样本标准差的负值。"
+        "各期限内使用共同有效日期和股票，日截面 Pearson IC 和 Rank IC 跨日取算术平均，"
+        "未来收益终点不超过评分期末。"
+    )
+    if params.include_composite:
+        names += "及等权复合"
+        methodology += "复合因子取两个日截面 z 分数的均值，任一分量零方差的日期共同剔除。"
+    call.warnings.append(methodology)
+    periods = "、".join(str(horizon) for horizon in sorted(params.horizons))
+    return f"{params.lookback} 日{names}因子对未来 {periods} 日收益的预测表现"
 
 
 class Predictor(Selection):
@@ -351,7 +450,7 @@ class Predictor(Selection):
 
 @RESEARCH_REGISTRY.register(
     "machine_learning",
-    ("metrics", "folds", "predictions", "latest"),
+    ("metrics", "folds", "predictions", "latest", "prediction_plot"),
     requires=("prices", "volume"),
 )
 def train_predictor(params: Predictor, call: Experiment) -> str:
@@ -374,6 +473,22 @@ def train_predictor(params: Predictor, call: Experiment) -> str:
         horizon=params.horizon,
     )
     call.collect(tables)
+    rows = tables["predictions"]
+    actual = rows["y_true"]
+    tracking = pd.DataFrame({
+        "date": rows["label_date"],
+        "logistic": rows["proba_up"].ge(0.5).eq(actual).expanding().mean(),
+        "training_majority": rows["baseline_pred"].eq(actual).expanding().mean(),
+    })
+    call.images["prediction_plot"] = plot_series(
+        tracking,
+        ["logistic", "training_majority"],
+        f"{params.horizon}-session forecast  |  Cumulative out-of-sample accuracy",
+    )
+    call.warnings.append(
+        "训练标签严格早于各折首次预测日。各期限的末端可评分日期不同，"
+        "多日标签可重叠，不应按独立观测推断显著性。最新估计未参与评分。"
+    )
     return f"已训练 {params.horizon} 日涨跌预测模型并逐折评估"
 
 
@@ -449,6 +564,8 @@ class DidRequest(StrictModel):
         """Accept either a prebuilt DID panel or a complete intervention specification."""
         if bool(self.treated_symbols) != bool(self.intervention_date):
             raise ValueError("treated_symbols 与 intervention_date 需成对提供")
+        if self.treated_symbols and len(set(self.treated_symbols)) != len(self.treated_symbols):
+            raise ValueError("treated_symbols 不能包含重复证券")
         if self.intervention_date:
             date_range(self.intervention_date, self.intervention_date)
             if (self.outcome, self.treated, self.post) != ("outcome", "treated", "post"):
@@ -456,9 +573,14 @@ class DidRequest(StrictModel):
         return self
 
 
-@RESEARCH_REGISTRY.register("event", ("metrics", "did_panel"), requires=("panel_or_prices",))
+@RESEARCH_REGISTRY.register(
+    "event",
+    ("metrics", "did_panel", "did_daily", "did_cells", "did_plot", "did_permutations"),
+    requires=("panel_or_prices",),
+    capabilities=("pretrend_test", "time_placebo", "daily_gap_hac", "label_permutation"),
+)
 def estimate_did(params: DidRequest, call: Experiment) -> str:
-    """对已准备面板或按股票处理组和干预日期构造的日收益面板估计双重差分。
+    """估计双重差分，检验干预前趋势、时间安慰剂及同规模分组标签置换，绘制日均收益差。
 
     Args:
         params: Outcome and indicator names, or treated symbols and cutoff.
@@ -480,15 +602,46 @@ def estimate_did(params: DidRequest, call: Experiment) -> str:
         panel = call.read(params.dataset_id, names)
         call.provenance["dataset_id"] = params.dataset_id
 
-    estimates = econometrics.estimate_did(
+    tables = did_diagnostics.diagnose_did(
         panel,
         params.outcome,
         params.treated,
         params.post,
     )
-    call.collect({"metrics": estimates})
-    call.warnings.append("HC1 标准误未校正组内序列相关。请另行验证平行趋势及处理组选择。")
-    return "已估计 2×2 双重差分交互项"
+    call.collect(tables)
+    call.warnings.append(
+        "分组与干预日期由研究者指定，未控制行业、公司规模、样本选择和同期冲击，"
+        "模拟双重差分不能确立因果关系。"
+    )
+    if "did_daily" not in tables:
+        call.warnings.append(
+            "HC1 未校正序列相关。趋势和安慰剂检验要求两组逐日平衡、干预日一致，"
+            "且干预前至少 4 日、干预后至少 2 日。当前仅提供四格均值与交互项。"
+        )
+        return "已估计双重差分并复核四格均值"
+
+    call.images["did_plot"] = did_diagnostics.plot_did(tables["did_daily"])
+    call.provenance.update({
+        "gap": "treated minus control, daily equal weights",
+        "inference": "Newey-West, Bartlett weights, n/(n-2) correction, two-sided normal",
+        "placebo_split": "pre-intervention sessions only, second half starts at floor(n/2)",
+    })
+    call.warnings.append(
+        f"股票日 HC1 未校正同日共振和序列相关。日均组间差的 Newey-West HAC 标准误"
+        f"考虑至多 {call.metrics['hac_lags']} 个交易日的序列相关。"
+        "前趋势斜率以每交易日计，时间安慰剂只使用干预前样本。"
+        "检验不显著也不能证明平行趋势成立。"
+    )
+    if "did_permutations" in tables:
+        call.warnings.append(
+            f"处理组 {call.metrics['n_treated']} 只、对照组 {call.metrics['n_control']} 只。"
+            "穷举同规模标签置换，含实际分组，以绝对估计值至少同样大的比例作双侧描述性参照。"
+            "处理并非随机分配，不能将该比例解释为因果检验的 p 值。"
+        )
+        return "已复核双重差分、前趋势、时间安慰剂及同规模分组标签置换"
+    if "n_treated" in call.metrics:
+        call.warnings.append(f"分组组合数超过 {did_diagnostics.MAX_LABELINGS}，未执行标签置换。")
+    return "已核对双重差分与四格均值，并检验干预前线性趋势和前期中点时间安慰剂"
 
 
 @RESEARCH_REGISTRY.register("visualization", ("equity_plot",), requires=("equity_curve",))
@@ -525,6 +678,9 @@ def plot_factor_analysis(params: Reference, call: Experiment) -> str:
         Description of the rendered chart.
     """
     frame = call.read(params.artifact_id, {"date"})
+    if {"factor", "horizon"} <= set(frame):
+        call.images["factor_plot"] = plot_factor_horizons(summarize_factor_days(frame))
+        return "已绘制跨期因子 IC、Rank IC 和各组平均毛收益"
     columns = [name for name in frame if name == "ic" or name.endswith("rank_ic")]
     if not columns:
         raise ValueError("artifact_id 应指向 factor_daily")

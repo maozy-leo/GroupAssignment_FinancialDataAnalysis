@@ -13,6 +13,7 @@ from .registry import (
     ToolResult,
 )
 from . import analysis as analysis, datasets as datasets, strategies as strategies
+from . import allocation as allocation
 from . import universe as universe
 
 

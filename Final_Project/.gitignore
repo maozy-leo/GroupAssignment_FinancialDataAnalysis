@@ -1,4 +1,5 @@
 /runtime/
+/recordings/*.mp4
 .env
 __pycache__/
 *.py[cod]

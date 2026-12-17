@@ -16,7 +16,9 @@ from workspace.artifacts import ArtifactContext
 
 from .design import Scope
 from .model import Model
+from .report_tables import render_sections
 from .review import _review_event, _review_prediction
+from .validation import check_allocation, check_did, check_factors
 
 
 class ReviewDecision(StrictModel):
@@ -31,71 +33,6 @@ class Commentary(StrictModel):
     """Optional qualitative explanation. All figures come from stored evidence."""
 
     text: str = Field(min_length=1, max_length=1200)
-
-
-LABELS = {
-    "total_return": "累计收益",
-    "annual_return": "年化收益",
-    "ann_vol": "年化波动率",
-    "max_drawdown": "最大回撤",
-    "sharpe": "夏普比率",
-    "calmar": "卡玛比率",
-    "benchmark_return": "基准收益",
-    "excess_return": "相对基准收益差",
-    "cost_total": "累计费用率",
-    "n_days": "评分日数",
-    "n_trades": "交易次数",
-    "turnover_total": "累计换手",
-    "n_symbols": "证券数",
-    "n_rows": "观测行数",
-    "missing_cells": "缺失单元格数",
-    "missing_adj_close": "缺失复权收盘价数",
-    "missing_ingestion_timestamps": "缺失入库时间数",
-    "weight_hhi": "权重集中度（HHI）",
-    "mean_pair_correlation": "平均两两相关系数",
-    "start": "起始日",
-    "end": "截止日",
-    "accuracy": "准确率",
-    "ic": "平均 IC",
-    "rank_ic": "平均秩 IC",
-    "spread": "高低组收益差",
-    "did": "双重差分估计值",
-    "std_error": "稳健标准误",
-    "p_value": "双侧 p 值",
-    "n_obs": "观测数",
-    "n_events": "纳入事件",
-    "n_candidates": "候选事件",
-    "mean_car": "平均累计异常收益",
-    "median_car": "累计异常收益中位数",
-    "positive_folds": "正收益时间段数",
-    "worst_20d_return": "最差连续 20 日收益",
-    "sensitivity_n": "参数组数",
-    "sensitivity_min_return": "参数组最低收益",
-    "sensitivity_max_return": "参数组最高收益",
-    "cost_scenarios_n": "成本情景数",
-    "cost_scenarios_min_return": "成本情景最低收益",
-    "cost_scenarios_max_return": "成本情景最高收益",
-    "median_return": "个股收益中位数",
-    "advancing": "上涨家数",
-    "cagr": "年化收益",
-    "baseline_accuracy": "基准准确率",
-    "baseline_f1": "基准 F1",
-    "auc": "AUC",
-    "f1": "F1",
-    "n_folds": "时间折数",
-    "n_samples": "有效样本",
-    "latest_proba_up": "最新上涨概率估计",
-    "annual_volatility": "年化波动率",
-    "var_95": "单日 95% VaR",
-    "cvar_95": "单日 95% CVaR",
-    "comparison_n": "比较组数",
-    "comparison_min_return": "最低累计收益",
-    "comparison_max_return": "最高累计收益",
-}
-RATES = (
-    "_return", "_drawdown", "ann_vol", "_volatility", "cost_total", "accuracy",
-    "cagr", "latest_proba_up", "var_95", "spread", "_car", "_risk_share",
-)
 
 
 def _method_details(result: dict) -> dict:
@@ -127,9 +64,15 @@ def _method_details(result: dict) -> dict:
     fields = (
         "dataset_id", "evaluation_start", "evaluation_end", "common_start", "common_end",
         "common_days", "strategy_label", "missing_by_column", "portfolio_weights",
-        "tests_passed", "assertions_run", "csv_rows",
+        "tests_passed", "assertions_run", "csv_rows", "horizon",
+        "train_start", "train_end", "oos_start", "oos_end", "return_basis", "rebalance",
     )
-    return {"parameters": parameters, **{key: source[key] for key in fields if key in source}}
+    details = {"parameters": parameters, **{key: source[key] for key in fields if key in source}}
+    if result["tool"] == "evaluate_allocation":
+        for field in ("evaluation_start", "evaluation_end", "common_start", "common_end", "common_days"):
+            details.pop(field, None)
+        details["performance_sample"] = "只在 oos_start 至 oos_end 计算毛收益和风险，训练期不参与"
+    return details
 
 
 def summaries(tasks: list[dict]) -> list[dict]:
@@ -144,6 +87,7 @@ def summaries(tasks: list[dict]) -> list[dict]:
     return [
         {
             "goal": task["goal"],
+            "industry": task.get("industry"),
             "task_id": item["task_id"],
             "tool": item["tool"],
             "summary": item["summary"],
@@ -292,6 +236,12 @@ class ReviewerAgent:
                 refs = {ref["type"]: ref["id"] for ref in result["artifacts"]}
                 metrics = result["metrics"]
                 method = result["tool"]
+                if method == "evaluate_allocation":
+                    checks.append(check_allocation(result, refs, context))
+                if method == "estimate_did" and "did_panel" in refs:
+                    checks.append(check_did(result, refs, context))
+                if method == "compare_factors" and result["provenance"]["parameters"].get("horizons"):
+                    checks.append(check_factors(result, refs, context))
                 if method in {"event_study", "train_predictor"}:
                     spec = result["provenance"]
                     parameters = spec["parameters"]
@@ -361,45 +311,35 @@ class ReviewerAgent:
         reply["review"].extend(
             note for note in dict.fromkeys(checks) if note not in reply["review"]
         )
+        completed = {node["objective"] for node in reply["tasks"]}
+        available = set()
+        if completed.intersection({"comparison", "backtest", "robustness"}):
+            available = {"costs", "sensitivity", "risk"} - completed
         decision = self.model.decide(
             "Reviewer",
             "审查研究方法、代码时序、测试有效性与证据是否覆盖问题。禁止调整参数追逐收益。"
-            "仅在原问题确实需要时要求补充一项检验。给出具体审查意见。",
+            "仅在原问题缺少必要检验时从 allowed_supplements 中选一项，其他情况 supplement 为 null。"
+            "costs 只衡量信号交易策略的费用，risk 是股票池等权风险测算，不能代替统计推断。"
+            "不通过时说明真实缺陷。区分方法局限和执行错误，不要把额外研究建议作为必做项。"
+            "给出简洁审查意见。",
             {
                 "question": question,
                 "evidence": summaries(reply["tasks"]),
                 "scripts": scripts,
                 "prior_reviews": reply["review"],
+                "allowed_supplements": sorted(available),
             },
             ReviewDecision,
         )
         if decision:
+            if decision.supplement and decision.supplement not in available:
+                return ReviewDecision(approved=False, note="补充实验不适用于当前方法，" + decision.note[:460])
             return decision
         if scripts:
             return ReviewDecision(approved=False, note="自定义代码尚未通过独立方法审查，保留实验文件。")
-        completed = {node["objective"] for node in reply["tasks"]}
         if "backtest" in completed and "costs" not in completed and re.search("摩擦|成本翻倍", question):
             return ReviewDecision(approved=False, note="需补充交易成本压力检验", supplement="costs")
         return ReviewDecision(approved=True, note="已核对本轮研究任务和结果引用。")
-
-
-def _measure(key: str, value: object) -> str:
-    if value is None:
-        return "未定义"
-    if isinstance(value, float):
-        return f"{value:.2%}" if key.endswith(RATES) else f"{value:.4f}"
-    return str(value).replace("|", "｜").replace("\n", " ")
-
-
-def _label(key: str) -> str:
-    if key in LABELS:
-        return LABELS[key]
-    if key.endswith("_risk_share"):
-        return f"{key.removesuffix('_risk_share')} · 波动风险贡献占比"
-    for suffix in ("total_return", "max_drawdown", "ann_vol", "turnover_total"):
-        if key.endswith("_" + suffix):
-            return f"{key.removesuffix('_' + suffix)} · {LABELS[suffix]}"
-    return key
 
 
 class ReportAgent:
@@ -439,51 +379,29 @@ class ReportAgent:
             if all(task["objective"] == "event" for task in reply["tasks"]):
                 market = "全市场"
             lines.extend([f"**{market}**　{scope.start} 至 {scope.end}", ""])
+
         strategies = {
             "backtest_strategy", "compare_strategies", "evaluate_strategy",
             "transaction_cost_test", "stress_test", "parameter_sensitivity",
         }
         if any(item["tool"] in strategies for item in evidence):
+            schedule = {
+                "daily": "每个评分交易日调仓",
+                "weekly": "按周五划分周界，每周首个评分交易日调仓",
+                "monthly": "每月首个评分交易日调仓",
+            }[scope.rebalance]
             lines.extend([
                 f"佣金 {scope.commission:.3%}，滑点 {scope.slippage:.3%}，卖出税费 {scope.sell_tax:.3%}。"
-                "前一交易日生成信号，按日收盘收益模拟成交。",
+                f"信号策略用前一交易日收盘信号，{schedule}。非调仓日权重随价格漂移，停牌持仓锁定。",
                 "",
             ])
-        for node in reply["tasks"]:
-            if node["objective"] == "prepare":
-                for item in node["results"]:
-                    if item["tool"] == "select_industry":
-                        codes = "、".join(item["provenance"]["universe"])
-                        lines.extend([f"**{node['industry']}样本**　{item['summary']}。{codes}", ""])
-                continue
-            for item in node["results"]:
-                label = f"{node['industry']} · " if node.get("industry") else ""
-                lines.extend([f"### {label}{item['summary']}", ""])
-                metrics = item["metrics"]
-                if "excess_return" in metrics:
-                    spread = metrics["excess_return"] * 100
-                    relation = "高于" if spread > 0 else "低于"
-                    conclusion = f"策略累计收益{relation}费后持有基准 **{abs(spread):.2f} 个百分点**。"
-                    if abs(spread) < 0.005:
-                        conclusion = "策略累计收益与费后持有基准相差不到 0.005 个百分点。"
-                    lines.extend([conclusion, ""])
-                if item["tool"] == "compare_strategies":
-                    spread = metrics["comparison_max_return"] - metrics["comparison_min_return"]
-                    lines.extend([f"各组累计收益最高与最低相差 **{spread * 100:.2f} 个百分点**。", ""])
-                if item["tool"] == "analyze_factor":
-                    lines.extend(["IC 衡量因子值与后续收益的截面相关性。分组收益差未扣交易费用。", ""])
-                if metrics:
-                    lines.extend(["| 指标 | 结果 |", "| --- | ---: |"])
-                    for key, value in metrics.items():
-                        if key == "cum_return" and "total_return" in metrics:
-                            continue
-                        if item["tool"] == "execute_python":
-                            lines.append(f"| {key} | {value} |")
-                        else:
-                            lines.append(f"| {_label(key)} | {_measure(key, value)} |")
-                    lines.append("")
-                lines.extend([f"证据 `{item['task_id']}` · `{item['tool']}`", ""])
+
+        lines.extend(render_sections(reply["tasks"]))
         warnings = dict.fromkeys(note for item in evidence for note in item["warnings"])
-        lines.extend(f"- {note}" for note in warnings)
+        if warnings:
+            lines.extend(["### 口径与局限", ""])
+            for note in warnings:
+                note = note.replace("ic_nw_t", "IC 均值 t 值").replace("spread", "高低组收益差")
+                lines.append(f"- {note}")
         lines.extend(["", "结论仅适用于本次样本和模型假设。历史结果不能保证未来表现。"])
         return "\n".join(lines)
