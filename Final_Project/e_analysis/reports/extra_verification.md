@@ -1,0 +1,49 @@
+# t31 extra event layer — independent verification
+
+Checks: **45 PASS / 0 FAIL / 45**
+
+- [PASS] suspend raw transitions = 3178 — recomputed=3178, summary=3178
+- [PASS] limit raw counts match reference/summary — {'limit_up_raw': 126281, 'limit_down_raw': 48335, 'one_price_up_raw': 12041, 'one_price_down_raw': 9716, 'extreme_raw': 22037}
+- [PASS] one-price raw counts match reference — up=12041 down=9716
+- [PASS] extreme raw = 22037 — recomputed=22037
+- [PASS] limit_up dedup/after_pre_post counts match summary — verify dedup=59862, final=46060; summary=59862/46060
+- [PASS] limit_down dedup/after_pre_post counts match summary — verify dedup=27313, final=19569; summary=27313/19569
+- [PASS] extreme exclude-limit/final/pos/neg counts match summary — {'ex_limit': 9843, 'final': 7451, 'pos': 4864, 'neg': 2587}
+- [PASS] suspend_resume: event table row count matches summary — 828 vs 828
+- [PASS] suspend_resume: event_id unique
+- [PASS] limit_up: event table row count matches summary — 46060 vs 46060
+- [PASS] limit_up: event_id unique
+- [PASS] limit_down: event table row count matches summary — 19569 vs 19569
+- [PASS] limit_down: event_id unique
+- [PASS] extreme_move_pos: event table row count matches summary — 4864 vs 4864
+- [PASS] extreme_move_pos: event_id unique
+- [PASS] extreme_move_neg: event table row count matches summary — 2587 vs 2587
+- [PASS] extreme_move_neg: event_id unique
+- [PASS] suspend: min length >=5, T-1/T-2 untradable, n_pre/n_post — n=828, min_len=5
+- [PASS] limit_up: no two kept events within 20 rows (same symbol) — min_rn_diff=20.0
+- [PASS] limit_up: final T is limit, pre/post valid
+- [PASS] limit_down: no two kept events within 20 rows (same symbol) — min_rn_diff=20.0
+- [PASS] limit_down: final T is limit, pre/post valid
+- [PASS] matched: did_estimate base columns present — []
+- [PASS] matched: four matching features complete
+- [PASS] matched: event_date/feature_date never future
+- [PASS] timing: suspend treated feature_date < event_date
+- [PASS] timing: limit/extreme treated feature_date == event_date
+- [PASS] timing: controls feature_date == event_date
+- [PASS] suspend_resume: one treated + k controls per matched event
+- [PASS] suspend_resume: matched/control counts agree with summary — 825/2470/3295 vs 825/2470/3295
+- [PASS] suspend_resume: k distribution agrees with summary — {'1': 1, '2': 3, '3': 821}
+- [PASS] limit_up: one treated + k controls per matched event
+- [PASS] limit_up: matched/control counts agree with summary — 4974/14870/19844 vs 4974/14870/19844
+- [PASS] limit_up: k distribution agrees with summary — {'1': 17, '2': 18, '3': 4939}
+- [PASS] limit_down: one treated + k controls per matched event
+- [PASS] limit_down: matched/control counts agree with summary — 4956/14779/19735 vs 4956/14779/19735
+- [PASS] limit_down: k distribution agrees with summary — {'1': 34, '2': 21, '3': 4901}
+- [PASS] extreme_move_pos: one treated + k controls per matched event
+- [PASS] extreme_move_pos: matched/control counts agree with summary — 4851/14547/19398 vs 4851/14547/19398
+- [PASS] extreme_move_pos: k distribution agrees with summary — {'1': 2, '2': 2, '3': 4847}
+- [PASS] extreme_move_neg: one treated + k controls per matched event
+- [PASS] extreme_move_neg: matched/control counts agree with summary — 2569/7677/10246 vs 2569/7677/10246
+- [PASS] extreme_move_neg: k distribution agrees with summary — {'1': 7, '2': 16, '3': 2546}
+- [PASS] feature recomputation: strict pre-feature values match sampled matched rows — sample_rows=40, bad=[]
+- [PASS] matched_all totals agree with summary — matched_events=18175, rows=72518
