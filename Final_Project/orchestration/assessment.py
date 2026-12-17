@@ -48,6 +48,11 @@ LABELS = {
     "turnover_total": "累计换手",
     "n_symbols": "证券数",
     "n_rows": "观测行数",
+    "missing_cells": "缺失单元格数",
+    "missing_adj_close": "缺失复权收盘价数",
+    "missing_ingestion_timestamps": "缺失入库时间数",
+    "weight_hhi": "权重集中度（HHI）",
+    "mean_pair_correlation": "平均两两相关系数",
     "start": "起始日",
     "end": "截止日",
     "accuracy": "准确率",
@@ -89,8 +94,42 @@ LABELS = {
 }
 RATES = (
     "_return", "_drawdown", "ann_vol", "_volatility", "cost_total", "accuracy",
-    "cagr", "latest_proba_up", "var_95", "spread", "_car",
+    "cagr", "latest_proba_up", "var_95", "spread", "_car", "_risk_share",
 )
+
+
+def _method_details(result: dict) -> dict:
+    """Expose actual signal settings, observation dates and data quality to the reviewer.
+
+    Args:
+        result: Serialized successful tool result.
+
+    Returns:
+        Bounded provenance without table contents, artifacts or execution logs.
+    """
+    source = result["provenance"]
+    parameters = {
+        key: value for key, value in source.get("parameters", {}).items()
+        if value is not None and key not in {"dataset_id", "artifact_id"}
+    }
+    # Shared L2 schemas have defaults for both signals. Keep only active windows.
+    if "strategies" in parameters:
+        parameters["strategies"] = [dict(spec) for spec in parameters["strategies"]]
+    for spec in parameters.get("strategies", [parameters]):
+        if "strategy" not in spec:
+            continue
+        keys = {
+            "moving_average_cross": ("fast", "slow"),
+            "momentum": ("lookback",),
+            "buy_and_hold": (),
+        }[spec["strategy"]]
+        spec["parameters"] = {key: spec["parameters"][key] for key in keys}
+    fields = (
+        "dataset_id", "evaluation_start", "evaluation_end", "common_start", "common_end",
+        "common_days", "strategy_label", "missing_by_column", "portfolio_weights",
+        "tests_passed", "assertions_run", "csv_rows",
+    )
+    return {"parameters": parameters, **{key: source[key] for key in fields if key in source}}
 
 
 def summaries(tasks: list[dict]) -> list[dict]:
@@ -100,12 +139,15 @@ def summaries(tasks: list[dict]) -> list[dict]:
         tasks: Recorded DAG nodes for this exchange.
 
     Returns:
-        Only goals, tool names, summary measurements, and warnings.
+        Goals, method settings, observation scope, summary measurements and warnings.
     """
     return [
         {
             "goal": task["goal"],
+            "task_id": item["task_id"],
             "tool": item["tool"],
+            "summary": item["summary"],
+            **_method_details(item),
             "metrics": item["metrics"],
             "warnings": item["warnings"],
         }
@@ -139,6 +181,85 @@ def _check_ledger(frame: pd.DataFrame, metrics: dict) -> None:
             raise ValueError(f"{field} 与账本复算结果不符")
 
 
+def _check_trades(trades: pd.DataFrame, result: dict) -> None:
+    """Recompute turnover and directional costs from the per-security executions.
+
+    Args:
+        trades: Actual orders [nonzero stock-day transactions, fields].
+        result: Serialized backtest settings and aggregate metrics.
+
+    Returns:
+        None. A discrepancy blocks approval.
+    """
+    settings = result["provenance"]["parameters"]["execution"]
+    changes = trades["delta"]
+    turnover = changes.abs().sum()
+    costs = changes.abs() * (settings["commission"] + settings["slippage"])
+    costs += (-changes).clip(lower=0) * settings["sell_tax"]
+    metrics = result["metrics"]
+    if len(changes) != metrics["n_trades"] or changes.eq(0).any():
+        raise ValueError("成交明细笔数与汇总不符")
+    if not math.isclose(turnover, metrics["turnover_total"], abs_tol=1e-10):
+        raise ValueError("逐笔权重变化与累计换手不符")
+    if not np.allclose(costs, trades["cost"]) or not math.isclose(
+        costs.sum(), metrics["cost_total"], abs_tol=1e-10
+    ):
+        raise ValueError("逐笔费用复算与回测不符")
+
+
+def _check_baselines(tasks: list[dict]) -> bool:
+    """Reconcile strategies across standalone, comparison and unit-cost calls.
+
+    Args:
+        tasks: All completed rounds, potentially covering several industries.
+
+    Returns:
+        Whether any matching pair of independent summaries was verified.
+    """
+    baselines: dict[tuple, tuple[float, float]] = {}
+    matched = False
+    for task in tasks:
+        for item in task["results"]:
+            source = item["provenance"]
+            inputs = source.get("parameters", {})
+            if "execution" not in inputs:
+                continue
+            key = (
+                source["dataset_id"],
+                source["evaluation_start"],
+                source["evaluation_end"],
+                tuple(sorted(inputs["execution"].items())),
+            )
+            metrics = item["metrics"]
+            if item["tool"] == "compare_strategies":
+                prefixes = {
+                    name.removesuffix("_total_return"): name.removesuffix("total_return")
+                    for name in metrics if name.endswith("_total_return")
+                }
+            elif item["tool"] in {"backtest_strategy", "evaluate_strategy"}:
+                prefixes = {source["strategy_label"]: ""}
+            elif item["tool"] in {"transaction_cost_test", "stress_test"}:
+                if "cost_1.0x_total_return" not in metrics:
+                    continue
+                prefixes = {source["strategy_label"]: "cost_1.0x_"}
+            else:
+                continue
+            for label, prefix in prefixes.items():
+                pair = (metrics[f"{prefix}total_return"], metrics[f"{prefix}max_drawdown"])
+                identity = (*key, label)
+                if identity in baselines:
+                    if not np.allclose(
+                        baselines[identity],
+                        pair,
+                        rtol=1e-9,
+                        atol=1e-12,
+                    ):
+                        raise ValueError(f"{label} 同样本、同费用下的收益或回撤跨任务不一致")
+                    matched = True
+                baselines[identity] = pair
+    return matched
+
+
 class ReviewerAgent:
     """Hard numerical checks precede optional method and source review."""
 
@@ -164,9 +285,7 @@ class ReviewerAgent:
         """
         scripts = {}
         for ref in reply["artifacts"]:
-            content, extension = context.read_file(ref["id"])
-            if extension == "py":
-                scripts[ref["type"]] = content.decode()
+            context.read_file(ref["id"])
         checks = ["已校验全部产物的 SHA-256 摘要"]
         for task in reply["tasks"]:
             for result in task["results"]:
@@ -203,17 +322,45 @@ class ReviewerAgent:
                     _check_ledger(ledger, metrics)
                     checks.append("已复算逐日净值与最大回撤")
                     if "strategy_return" in ledger:
-                        checks.append("已核对策略信号时序与费用方向")
+                        _check_trades(context.read_table(refs["trades"]), result)
+                        checks.append("已核对信号时序并逐笔复算成交数量、换手和费用")
                 if "comparison" in refs and "comparison_equity" in refs:
                     table = context.read_table(refs["comparison"])
                     curves = context.read_table(refs["comparison_equity"])
                     for row in table.itertuples():
-                        if not np.isclose(curves[row.variant].iloc[-1] - 1, row.total_return):
-                            raise ValueError("比较组净值与报告收益不符")
-                    checks.append("已逐组核对期末净值与累计收益")
-                if result["tool"] == "execute_python" and not result["provenance"]["tests_passed"]:
-                    raise ValueError("自定义算法缺少有效测试")
-        reply["review"].extend(note for note in checks if note not in reply["review"])
+                        curve = curves[row.variant]
+                        drawdown = curve / curve.cummax().clip(lower=1) - 1
+                        for field, observed in (
+                            ("total_return", curve.iloc[-1] - 1),
+                            ("max_drawdown", drawdown.min()),
+                        ):
+                            key = f"{row.variant}_{field}"
+                            if not np.isclose(observed, getattr(row, field)) or (
+                                key in metrics and not np.isclose(observed, metrics[key])
+                            ):
+                                raise ValueError(f"比较组净值与 {key} 不符")
+                    checks.append("已逐组核对期末净值、累计收益与最大回撤")
+                if method == "execute_python":
+                    source = result["provenance"]
+                    if not source["tests_passed"]:
+                        raise ValueError("自定义算法缺少有效测试")
+                    # Failed revisions remain downloadable, but only review the pair executed.
+                    program_refs = {
+                        ref["type"]: ref["id"] for ref in result["artifacts"]
+                        if ref["format"] == "py"
+                    }
+                    for role in ("study", "checks"):
+                        name = f"{role}_{source['attempts']}"
+                        raw, _ = context.read_file(program_refs[name])
+                        scripts[f"{result['task_id']}/{name}"] = raw.decode()
+                    checks.append(f"Docker 隔离测试通过，实际执行 {source['assertions_run']} 条断言")
+                    for name, rows in source["csv_rows"].items():
+                        checks.append(f"已校验 {name} 的字段数量和格式，共 {rows} 条数据")
+        if _check_baselines(reply["tasks"]):
+            checks.append("同一行情快照和执行配置下，各策略基准档的收益及最大回撤跨任务一致")
+        reply["review"].extend(
+            note for note in dict.fromkeys(checks) if note not in reply["review"]
+        )
         decision = self.model.decide(
             "Reviewer",
             "审查研究方法、代码时序、测试有效性与证据是否覆盖问题。禁止调整参数追逐收益。"
@@ -247,7 +394,9 @@ def _measure(key: str, value: object) -> str:
 def _label(key: str) -> str:
     if key in LABELS:
         return LABELS[key]
-    for suffix in ("total_return", "max_drawdown"):
+    if key.endswith("_risk_share"):
+        return f"{key.removesuffix('_risk_share')} · 波动风险贡献占比"
+    for suffix in ("total_return", "max_drawdown", "ann_vol", "turnover_total"):
         if key.endswith("_" + suffix):
             return f"{key.removesuffix('_' + suffix)} · {LABELS[suffix]}"
     return key
@@ -274,7 +423,9 @@ class ReportAgent:
         evidence = summaries(reply["tasks"])
         commentary = self.model.decide(
             "Report",
-            "用简洁中文解释结果如何回答用户问题以及局限。勿添加数字、链接、图片或买卖建议。",
+            "仅写两句简洁中文，解释定性结论和局限。表格会另列数字，不要复述。"
+            "禁止使用任何阿拉伯数字、日期、证券代码、百分号、链接或买卖建议。"
+            "示例用词是均线策略、动量策略、样本期、正收益占比。",
             {"question": question, "evidence": evidence, "review": reply["review"]},
             Commentary,
         )
@@ -326,7 +477,10 @@ class ReportAgent:
                     for key, value in metrics.items():
                         if key == "cum_return" and "total_return" in metrics:
                             continue
-                        lines.append(f"| {_label(key)} | {_measure(key, value)} |")
+                        if item["tool"] == "execute_python":
+                            lines.append(f"| {key} | {value} |")
+                        else:
+                            lines.append(f"| {_label(key)} | {_measure(key, value)} |")
                     lines.append("")
                 lines.extend([f"证据 `{item['task_id']}` · `{item['tool']}`", ""])
         warnings = dict.fromkeys(note for item in evidence for note in item["warnings"])

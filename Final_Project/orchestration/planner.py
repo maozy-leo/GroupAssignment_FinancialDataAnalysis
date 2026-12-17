@@ -132,7 +132,7 @@ def _local(query: str, end: str) -> dict:
         patch["mode"] = "baseline"
 
     for label, name in (("滑点", "slippage_bps"), ("佣金", "commission_bps")):
-        pattern = label + r"\s*(?:改为|为)?\s*(\d+(?:\.\d+)?)\s*(?:bp|个?基点)"
+        pattern = label + r"\s*(?:改为|改成|调整到|调整为|设为|为)?\s*(\d+(?:\.\d+)?)\s*(?:bp|个?基点)"
         if cost := re.search(pattern, query, re.I):
             patch[name] = float(cost[1])
     if not patch:

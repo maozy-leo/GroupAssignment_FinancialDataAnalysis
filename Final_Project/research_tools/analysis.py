@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+from itertools import combinations
 from typing import Literal, Self
 
 import pandas as pd
@@ -166,7 +167,7 @@ def analyze_portfolio(params: Allocation, call: Experiment) -> str:
     return f"已评估 {len(weights)} 只证券的固定权重组合"
 
 
-@RESEARCH_REGISTRY.register("risk", ("risk", "daily_returns"))
+@RESEARCH_REGISTRY.register("risk", ("risk", "daily_returns", "attribution"))
 def analyze_risk(params: Allocation, call: Experiment) -> str:
     """计算组合历史波动、最大回撤、单日 95% VaR 和 CVaR。
 
@@ -178,11 +179,26 @@ def analyze_risk(params: Allocation, call: Experiment) -> str:
         Convention used for reported downside risk.
     """
     matrix = select(params, call).returns(call)
-    returns = matrix @ params.resolve(matrix.columns)
+    weights = params.resolve(matrix.columns)
+    returns = matrix @ weights
     call.metrics.update(risk.analyze_risk(returns))
+    call.provenance["portfolio_weights"] = weights.to_dict()
+    call.metrics["weight_hhi"] = float(weights.pow(2).sum())
+    if len(weights) > 1:
+        correlations = matrix.corr()
+        pairs = [correlations.at[left, right] for left, right in combinations(weights.index, 2)]
+        call.metrics["mean_pair_correlation"] = float(pd.Series(pairs).mean())
+    if call.metrics["annual_volatility"] > 0:
+        contributions = risk.risk_attribution(matrix, weights)
+        call.tables["attribution"] = contributions
+        if len(weights) <= 10:
+            for row in contributions.itertuples():
+                call.metrics[f"{row.symbol}_risk_share"] = row.risk_share
     call.tables["risk"] = pd.DataFrame([call.metrics])
     call.tables["daily_returns"] = returns.reset_index(name="daily_return")
-    return "已测量固定权重组合历史风险，VaR 与 CVaR 按损失方向列示"
+    call.warnings.append("采用每日恢复固定权重的毛收益，未扣调仓费用。")
+    policy = "等权" if params.weights is None else "固定权重"
+    return f"已独立测量股票池{policy}组合风险，VaR 与 CVaR 按损失方向列示"
 
 
 @RESEARCH_REGISTRY.register("risk", ("attribution",))

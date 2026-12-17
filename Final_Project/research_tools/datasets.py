@@ -233,11 +233,19 @@ def inspect_dataset(params: Inspection, call: Experiment) -> str:
         raise ValueError("symbol 和 dataset_id 不能同时指定")
 
     frame = call.read(params.dataset_id, set())
+    counts = frame.isna().sum()
+    missing = {name: int(count) for name, count in counts.items() if count}
     call.metrics.update({
         "n_rows": len(frame),
         "n_columns": len(frame.columns),
-        "n_missing": int(frame.isna().sum().sum()),
+        "missing_cells": sum(missing.values()),
     })
     call.provenance["dataset_id"] = params.dataset_id
     call.provenance["columns"] = {name: str(kind) for name, kind in frame.dtypes.items()}
-    return "已核对数据表结构与缺失值"
+    call.provenance["missing_by_column"] = missing
+    if "adj_close" in frame:
+        call.metrics["missing_adj_close"] = missing.get("adj_close", 0)
+    if "updated_at" in missing:
+        call.metrics["missing_ingestion_timestamps"] = missing["updated_at"]
+        return "缺失按列统计空单元格。updated_at 为未记录的入库时间，不代表缺失行情。"
+    return "已按列核对数据结构与空单元格数"

@@ -182,18 +182,23 @@ class WorkerBoundaryTests(TestCase):
             patch("execution.sandbox.shutil.which", return_value=sys.executable),
             patch("execution.sandbox.subprocess.Popen") as launch,
             patch.dict(os.environ, {"OPENAI_API_KEY": "fake-key"}),
+            self.assertLogs("execution.sandbox", level="INFO") as audit,
         ):
             process = launch.return_value.__enter__.return_value
-            process.stdout.read.return_value = b'{"exit_code":0,"log":"","files":{}}'
+            process.stdout.read.side_effect = [
+                b'{"exit_code":0,"log":"private","files":{},"assertions_run":2}',
+                b'{"exit_code":0,"log":"private","files":{}}',
+            ]
             process.wait.return_value = process.poll.return_value = 0
-            ExecutionManager().run(Script(source=STUDY, tests=CHECKS), _snapshot())
+            reply = ExecutionManager().run(Script(source=STUDY, tests=CHECKS), _snapshot())
 
+        self.assertEqual(reply.assertions_run, 2)
         self.assertEqual(launch.call_count, 2)
-        names = set()
+        names = []
         for call, stage in zip(launch.call_args_list, ("test", "run"), strict=True):
             command = call.args[0]
             self.assertEqual(command[-2:], [IMAGE, stage])
-            names.add(command[command.index("--name") + 1])
+            names.append(command[command.index("--name") + 1])
             self.assertEqual(command.count("--mount"), 1)
             mount = command[command.index("--mount") + 1]
             self.assertTrue(mount.endswith(",dst=/input,readonly"))
@@ -205,7 +210,31 @@ class WorkerBoundaryTests(TestCase):
                 "--cpus=1", "--memory=1g", "--pids-limit=64", "--pull=never",
             ):
                 self.assertIn(flag, command)
-        self.assertEqual(len(names), 2)
+        self.assertEqual(len(set(names)), 2)
+        self.assertEqual(
+            [(row.worker_stage, row.container_name, row.worker_exit) for row in audit.records],
+            [
+                ("test", names[0], None),
+                ("test", names[0], 0),
+                ("run", names[1], None),
+                ("run", names[1], 0),
+            ],
+        )
+        self.assertNotIn("private", str(audit.output))
+        self.assertNotIn("/input", str(audit.output))
+
+
+    def test_zero_exit_without_execution_receipt_is_not_a_pass(self) -> None:
+        """An outdated image or early exit cannot authorize the analysis stage."""
+        old_reply = WorkerReply(exit_code=0, log="assertions_run=99", files={})
+        with patch.object(ExecutionManager, "_execute", return_value=old_reply) as launch:
+            script = Script(source=STUDY, tests="def test_missing(): assert False")
+            reply = ExecutionManager().run(script, _snapshot())
+        launch.assert_called_once()
+        self.assertEqual(launch.call_args.args[-1], "test")
+        self.assertNotEqual(reply.exit_code, 0)
+        self.assertIn("NoAssertionExecutedError", reply.log)
+        self.assertEqual(reply.assertions_run, 0)
 
 
     def test_termination_removes_only_the_current_container(self) -> None:
@@ -257,6 +286,7 @@ class DockerIsolationTests(TestCase):
             reply = ExecutionManager().run(Script(source=STUDY, tests=CHECKS), _snapshot())
 
         self.assertEqual(reply.exit_code, 0, reply.log)
+        self.assertEqual(reply.assertions_run, 1)
         self.assertEqual(set(reply.files), {"result.json"})
         report = json.loads(reply.inspect_artifact("result.json"))
         self.assertEqual(report["metrics"], {"mean": 5.0, "rows": 3})
@@ -273,6 +303,52 @@ class DockerIsolationTests(TestCase):
         self.assertIn("checks rejected", reply.log)
         self.assertNotIn("study entered", reply.log)
         self.assertFalse(reply.files)
+
+
+    def test_unreached_assertions_are_rejected(self) -> None:
+        """Skipping every assertion must fail even if the script exits cleanly."""
+        for checks in (
+            "def test_missing():\n    assert False",
+            "if False:\n    assert False",
+            "raise SystemExit(0)\nassert False",
+        ):
+            with self.subTest(checks=checks):
+                study = 'raise RuntimeError("study entered")'
+                script = Script(source=study, tests=checks)
+                reply = ExecutionManager().run(script, b"")
+                self.assertNotEqual(reply.exit_code, 0)
+                self.assertIn("NoAssertionExecutedError", reply.log)
+                self.assertNotIn("study entered", reply.log)
+                self.assertFalse(reply.files)
+
+
+    def test_direct_and_explicitly_called_assertions(self) -> None:
+        """Only checks.py counts, including explicitly invoked nested checks."""
+        source = "def double(value: int) -> int:\n    return 2 * value"
+        checks = """
+from study import double
+
+
+def test_value(value: int) -> None:
+    assert double(value) == value + value
+
+
+assert double(0) == 0
+test_value(2)
+if __name__ == "__main__":
+    test_value(-2)
+"""
+        reply = ExecutionManager().run(Script(source=source, tests=checks), b"")
+        self.assertEqual(reply.exit_code, 0, reply.log)
+        self.assertEqual(reply.assertions_run, 3)
+
+
+    def test_caught_assertion_failure_still_blocks_execution(self) -> None:
+        """A generated broad exception handler must not hide an incorrect result."""
+        checks = "try:\n    assert False\nexcept AssertionError:\n    pass\nassert True"
+        reply = ExecutionManager().run(Script(source=STUDY, tests=checks), b"")
+        self.assertNotEqual(reply.exit_code, 0)
+        self.assertIn("caught a failed assertion", reply.log)
 
 
     def test_time_limit_interrupts_a_sleeping_worker(self) -> None:

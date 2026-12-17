@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 import base64
 from dataclasses import dataclass
-import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -23,6 +23,7 @@ from research_tools.contracts import StrictModel
 IMAGE = "financial-research-worker:1"
 DESKTOP = Path("/Applications/Docker.app/Contents/Resources/bin/docker")
 MAX_REPLY = 12 * 1024**2
+LOGGER = logging.getLogger(__name__)
 
 
 class Script(StrictModel):
@@ -38,6 +39,7 @@ class WorkerReply(StrictModel):
     exit_code: int
     log: str = Field(max_length=4096)
     files: dict[str, str] = Field(max_length=12)
+    assertions_run: int = Field(default=0, ge=0)
 
 
     def inspect_artifact(self, name: str) -> bytes:
@@ -127,6 +129,10 @@ class ExecutionManager:
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
         ) as process:
+            LOGGER.info(
+                "Worker started",
+                extra={"worker_stage": stage, "container_name": name, "worker_exit": None},
+            )
             timer = Timer(self.timeout_seconds, process.kill)
             timer.start()
             try:
@@ -150,7 +156,12 @@ class ExecutionManager:
                 raise RuntimeError(
                     f"Docker Worker 未能运行（退出码 {status}），请检查 Docker 服务和 {IMAGE} 镜像"
                 )
-        return WorkerReply.model_validate_json(output)
+        worker = WorkerReply.model_validate_json(output)
+        LOGGER.info(
+            "Worker finished",
+            extra={"worker_stage": stage, "container_name": name, "worker_exit": worker.exit_code},
+        )
+        return worker
 
 
     def run_tests(self, directory: Path) -> WorkerReply:
@@ -162,7 +173,16 @@ class ExecutionManager:
         Returns:
             Test status and diagnostic log.
         """
-        return self._execute(directory, "test")
+        worker = self._execute(directory, "test")
+        # Older images report only the process exit code. Fail closed until
+        # the rebuilt worker confirms that a test assertion actually ran.
+        if worker.exit_code == 0 and worker.assertions_run == 0:
+            return WorkerReply(
+                exit_code=1,
+                log="NoAssertionExecutedError: checks.py did not confirm any assertion",
+                files={},
+            )
+        return worker
 
 
     def execute_python(self, directory: Path) -> WorkerReply:
@@ -194,4 +214,5 @@ class ExecutionManager:
             checks = self.run_tests(directory)
             if checks.exit_code:
                 return checks
-            return self.execute_python(directory)
+            result = self.execute_python(directory)
+            return result.model_copy(update={"assertions_run": checks.assertions_run})

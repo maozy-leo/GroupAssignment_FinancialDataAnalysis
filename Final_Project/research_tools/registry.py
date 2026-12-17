@@ -393,6 +393,13 @@ class ResearchRegistry:
             A JSON-safe result with references or a structured diagnostic.
         """
         identity = request.model_dump(exclude={"inputs"})
+        trace = {
+            "tool_name": request.tool,
+            "task_id": request.task_id,
+            "run_id": request.run_id,
+            "strategy": request.inputs.get("strategy"),
+        }
+        LOGGER.info("Starting %s", request.tool, extra=trace)
         try:
             tool = self[request.tool]
             if request.version != tool.version:
@@ -414,7 +421,7 @@ class ResearchRegistry:
                 name: None if pd.isna(value) else value
                 for name, value in call.metrics.items()
             }
-            return ToolResult(
+            result = ToolResult(
                 **identity,
                 status="success",
                 summary=summary,
@@ -423,6 +430,8 @@ class ResearchRegistry:
                 warnings=call.warnings,
                 provenance=call.provenance,
             )
+            LOGGER.info("Completed %s", request.tool, extra={**trace, "succeeded": True})
+            return result
         except ToolFailure as failure:
             error = failure.error
         except ValidationError as failure:
@@ -448,6 +457,7 @@ class ResearchRegistry:
                 code="EXECUTION_ERROR",
                 message=f"工具执行异常 · {type(failure).__name__}",
             )
+        LOGGER.info("Failed %s", request.tool, extra={**trace, "succeeded": False})
         return ToolResult(
             **identity,
             status="failed",

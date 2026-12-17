@@ -22,6 +22,10 @@ from .registry import Experiment, RESEARCH_REGISTRY, require_samples
 Strategy = Literal["moving_average_cross", "momentum", "buy_and_hold"]
 Multiplier = Annotated[float, Field(ge=0, le=20)]
 LEDGER = ("equity_curve", "metrics", "positions", "trades", "segments", "equity_plot")
+REBALANCE_NOTE = (
+    "成交笔数按每只证券每次非零交易计。调仓日按正信号等权配置，"
+    "即使信号不变也会修正价格涨跌造成的权重漂移。换手为各次买卖权重绝对值之和。"
+)
 
 
 class Parameters(StrictModel):
@@ -205,6 +209,9 @@ def backtest_strategy(params: BacktestRequest, call: Experiment) -> str:
     config = params.config(params)
     sample = select(params, call, _warmup(config))
     _ledger(_run(sample, config), call)
+    call.provenance["strategy_label"] = _label(config)
+    if config.strategy != "buy_and_hold":
+        call.warnings.append(REBALANCE_NOTE)
     return f"{_label(config)} 费后回测完成"
 
 
@@ -310,6 +317,11 @@ def compare_strategies(params: Comparison, call: Experiment) -> str:
         Number of comparable strategies.
     """
     _comparison(params, [params.config(spec) for spec in params.strategies], call)
+    call.warnings.append(REBALANCE_NOTE)
+    if len(params.strategies) <= 12:
+        for row in call.tables["comparison"].itertuples():
+            call.metrics[f"{row.variant}_ann_vol"] = row.ann_vol
+            call.metrics[f"{row.variant}_turnover_total"] = row.turnover_total
     return f"已比较 {len(params.strategies)} 组策略"
 
 
@@ -384,7 +396,10 @@ def transaction_cost_test(params: CostStudy, call: Experiment) -> str:
     Returns:
         Description of the cost comparison.
     """
-    sample = select(params, call, _warmup(params.config(params)))
+    config = params.config(params)
+    sample = select(params, call, _warmup(config))
+    call.provenance["strategy_label"] = _label(config)
+    call.warnings.append("成本倍数同步作用于佣金、滑点与卖出税费，各档策略持仓规则相同。")
     _grid(sample, _costs(params), call)
     return "已比较不同交易成本假设"
 
@@ -539,6 +554,9 @@ def evaluate_strategy(params: Assessment, call: Experiment) -> str:
     sample = select(params, call, max(_warmup(config) for config in [base, *variants]))
     result = _run(sample, base)
     _ledger(result, call)
+    call.provenance["strategy_label"] = _label(base)
+    if base.strategy != "buy_and_hold":
+        call.warnings.append(REBALANCE_NOTE)
     _benchmark(result, call)
     _walk_forward(result.equity, params, call)
     risk = analyze_risk(result.equity["strategy_return"])

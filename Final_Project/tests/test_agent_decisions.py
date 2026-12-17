@@ -173,6 +173,17 @@ class AgentDecisions(TestCase):
         self.assertNotIn("Code", self.model.calls)
 
 
+    def test_unverified_tool_route_cannot_delegate(self) -> None:
+        """Do not run Python on a missing decision or an out-of-scope event tool."""
+        for proposal in (None, Composition(steps=[Step(tool="event_study")])):
+            with self.subTest(proposal=proposal):
+                self.model.composition = proposal
+                result = self.service.run(self.thread, "自定义研究 600519.SH 连续上涨事件")
+                self.assertEqual(result["status"], "failed")
+                self.assertIn("工具选择", result["content"])
+                self.assertNotIn("Code", self.model.calls)
+
+
     def test_clarification_and_pinned_quotes(self) -> None:
         ask = self.service.run(self.thread, "回测 10/40 双均线")
         self.assertIn("clarification", ask)

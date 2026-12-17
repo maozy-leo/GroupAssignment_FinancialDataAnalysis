@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 
 from pydantic import Field, JsonValue
 
@@ -11,7 +12,7 @@ from research_tools.contracts import StrictModel
 from workspace.artifacts import ArtifactContext
 
 from .coding import CodeAgent
-from .design import Design, Scope, Task
+from .design import Design, Strategy, Task
 from .model import Model
 
 
@@ -155,30 +156,95 @@ class DataAgent:
         return [*results, prepared, RESEARCH_REGISTRY.invoke(request, job.context)]
 
 
-def _strategy_inputs(scope: Scope, tool: str) -> dict:
-    """Translate common research assumptions to the strategy protocol.
+def _strategy_hint(task: Task) -> Strategy | None:
+    """Read an explicit strategy or a single unambiguous legacy goal.
 
     Args:
-        scope: Settings with fees expressed in decimal rates.
-        tool: Specific registered strategy study.
+        task: One planner node. Older plans only have a textual goal.
 
     Returns:
-        Tool-specific configuration without an input data reference.
+        A single strategy, or None for shared or unspecified goals.
     """
-    execution = scope.model_dump(include={"rebalance", "commission", "slippage", "sell_tax"})
+    if task.strategy:
+        return task.strategy
+    moving_average = bool(re.search(r"均线|moving_average_cross|\bMA\b", task.goal, re.I))
+    momentum = bool(re.search(r"动量|momentum", task.goal, re.I))
+    if moving_average != momentum:
+        return "moving_average_cross" if moving_average else "momentum"
+    if not moving_average and re.search("买入持有策略|buy_and_hold", task.goal):
+        return "buy_and_hold"
+    return None
+
+
+def _strategies(job: Assignment, compare: bool = False) -> list[dict]:
+    """Resolve the signals tested by this particular branch of the graph.
+
+    Args:
+        job: Validated design, selected node and original question.
+        compare: A composed tool call requests the full strategy comparison.
+
+    Returns:
+        One signal for a named task or the full set for a shared comparison.
+    """
+    scope = job.design.scope
+    task = job.task
+    peers = [node for node in job.design.tasks if node.industry == task.industry]
     windows = [variant.model_dump() for variant in scope.variants] or [{"fast": 20, "slow": 120}]
     momentum = {"strategy": "momentum", "parameters": {"lookback": scope.lookback}}
     averages = [{"strategy": "moving_average_cross", "parameters": item} for item in windows]
-    if tool == "compare_strategies":
-        variants = averages if len(averages) > 1 else [averages[0], momentum]
-        return {"strategies": variants, "execution": execution}
-    params = {"strategy": scope.strategy, "execution": execution}
-    if scope.strategy == "moving_average_cross":
-        params.update(averages[0])
-    if scope.strategy == "momentum":
-        params.update(momentum)
-    if tool == "parameter_sensitivity" and len(windows) > 1:
-        params["variants"] = windows
+    backtests = [node for node in peers if node.objective == "backtest"]
+    parents = [node for node in backtests if node.id in task.parents]
+    parent = parents[0] if len(parents) == 1 else None
+    chosen = _strategy_hint(task) or (_strategy_hint(parent) if parent else None)
+    named = {_strategy_hint(node) for node in backtests}
+    both = "动量" in job.question and "均线" in job.question
+    comparing = any(node.objective == "comparison" for node in peers)
+    shared_test = task.objective in {"costs", "stress"} and not chosen
+    siblings = [node for node in peers if node.objective == task.objective]
+    if not chosen and len(siblings) > 1 and task.objective in {"backtest", "costs", "stress"}:
+        raise ValueError(f"{task.id} 缺少明确策略，无法区分同级任务")
+    if compare or task.objective == "comparison" or (
+        shared_test and (comparing or both or len(backtests) > 1 or len(windows) > 1)
+    ):
+        if len(averages) == 1 or both or "momentum" in named:
+            return [*averages, momentum]
+        return averages
+
+    strategy = chosen or scope.strategy
+    if strategy == "momentum":
+        return [momentum]
+    if strategy == "buy_and_hold":
+        return [{"strategy": strategy, "parameters": {}}]
+
+    goal = task.goal + (" " + parent.goal if parent else "")
+    pairs = re.findall(r"(\d+)\s*[/／]\s*(\d+)", goal)
+    if len(windows) > 1 and pairs:
+        specified = {(int(fast), int(slow)) for fast, slow in pairs}
+        selected = [item for item in windows if (item["fast"], item["slow"]) in specified]
+        if selected:
+            return [{"strategy": strategy, "parameters": item} for item in selected]
+    return [averages[0]]
+
+
+def _strategy_inputs(job: Assignment, step: Step) -> dict:
+    """Bind the validated branch to an L2 request and apply common execution assumptions.
+
+    Args:
+        job: Scoped assignment with decimal fee rates.
+        step: Current tool call with optional per-signal overrides.
+
+    Returns:
+        Method inputs without the authorized dataset reference.
+    """
+    scope = job.design.scope
+    execution = scope.model_dump(include={"rebalance", "commission", "slippage", "sell_tax"})
+    if step.tool == "compare_strategies":
+        return {"strategies": _strategies(job, compare=True), "execution": execution}
+    params = {"execution": execution}
+    if "strategy" not in step.inputs:
+        params.update(_strategies(job)[0])
+    if step.tool == "parameter_sensitivity" and len(scope.variants) > 1:
+        params["variants"] = [item.model_dump() for item in scope.variants]
     return params
 
 
@@ -208,7 +274,7 @@ def _inputs(job: Assignment, step: Step) -> dict:
         "backtest_strategy", "compare_strategies", "transaction_cost_test", "stress_test",
         "parameter_sensitivity", "evaluate_strategy", "compare_benchmark", "walk_forward_test",
     }:
-        params.update(_strategy_inputs(scope, tool))
+        params.update(_strategy_inputs(job, step))
     elif tool in {"analyze_factor", "compare_factors"}:
         params.update(lookback=scope.lookback, horizon=scope.horizon)
         if tool == "analyze_factor":
@@ -245,11 +311,14 @@ class ToolAgent:
             item["name"]: item for item in RESEARCH_REGISTRY.catalog()
             if item["category"] != "data"
         }
+        # A custom event definition does not grant a market-wide ST study.
+        if job.task.objective == "custom" and not re.search(
+            r"摘帽|戴帽|\bST\b", job.question, re.I
+        ):
+            catalog.pop("event_study", None)
         if direct in catalog:
-            comparing = any(node.objective == "comparison" for node in job.design.tasks)
-            if direct in {"transaction_cost_test", "stress_test"} and comparing:
-                comparison = _strategy_inputs(job.design.scope, "compare_strategies")
-                return [Step(tool=direct, inputs=spec) for spec in comparison["strategies"]]
+            if direct in {"backtest_strategy", "transaction_cost_test", "stress_test"}:
+                return [Step(tool=direct, inputs=spec) for spec in _strategies(job)]
             steps = [Step(tool=direct)]
             if direct == "train_predictor":
                 steps.append(Step(tool="evaluate_predictor"))
@@ -275,9 +344,12 @@ class ToolAgent:
             },
             Composition,
         )
-        if composition and all(step.tool in catalog for step in composition.steps):
-            return composition.steps
-        return []
+        # Only an explicit empty proposal authorizes delegation to the Code Agent.
+        if composition is None:
+            raise ValueError("工具选择未获得有效模型决策，不能转交代码执行")
+        if any(step.tool not in catalog for step in composition.steps):
+            raise ValueError("工具选择超出当前研究范围，请重新规划")
+        return composition.steps
 
 
     def run(self, job: Assignment) -> list[ToolResult]:
@@ -323,7 +395,7 @@ class ToolAgent:
                     result.provenance["repaired_input"] = diagnostic
                     request = retry
             if step.tool in {"transaction_cost_test", "stress_test"} and not result.error:
-                inputs = request.inputs
+                inputs = result.provenance["parameters"]
                 windows = inputs.get("parameters", {})
                 label = "买入持有"
                 if inputs["strategy"] == "momentum":

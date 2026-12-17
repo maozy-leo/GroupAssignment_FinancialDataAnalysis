@@ -73,6 +73,7 @@ class Task(StrictModel):
     objective: Objective
     parents: list[str] = Field(default_factory=list, max_length=16)
     industry: Industry | None = None
+    strategy: Strategy | None = None
 
 
     @property
@@ -185,7 +186,7 @@ def _objectives(text: str, previous: list[Objective]) -> list[Objective]:
     """
     if re.search("DID|双重差分", text, re.I):
         return ["did"]
-    if any(word in text for word in ("自定义", "编写代码", "连续", "中性化", "RSI", "MACD", "回归")):
+    if any(word in text for word in ("自定义", "定制", "编写代码", "连续", "中性化", "RSI", "MACD", "回归")):
         return ["custom"]
     if "戴帽" in text or "摘帽" in text:
         return ["event"]
@@ -196,7 +197,7 @@ def _objectives(text: str, previous: list[Objective]) -> list[Objective]:
         goals.append("factors" if "动量" in text and "波动" in text else "factor")
     elif "预测" in text:
         goals.append("prediction")
-    elif "组合" in text:
+    elif "组合" in text and not re.search("均线|动量|回测|策略", text):
         goals.append("allocation" if "优化" in text else "portfolio")
     elif "稳健" in text or "全面评估" in text:
         goals.append("robustness")
@@ -279,6 +280,33 @@ def _local_scope(text: str, previous: dict, cutoff: str) -> Scope:
     return Scope.model_validate(settings)
 
 
+def _bind_assumptions(question: str, scope: Scope, inferred: Design) -> Design:
+    """Protect user-specified parameters from defaults supplied by the model.
+
+    Args:
+        question: Current request including any explicit changes.
+        scope: Deterministically parsed scope.
+        inferred: Semantically planned tasks and their proposed assumptions.
+
+    Returns:
+        A validated design with explicit dates, fees and windows preserved.
+    """
+    fields = set(inferred.scope.model_fields_set)
+    protected = {"universe", "industries"}
+    if re.search(r"\d{4}-\d{2}-\d{2}|近.+年", question):
+        protected.update({"start", "end"})
+    if re.search(r"\d+\s*[/／]\s*\d+", question):
+        protected.add("variants")
+    if re.search(r"\d+\s*日动量", question):
+        protected.add("lookback")
+    for label, key in (("滑点", "slippage"), ("佣金", "commission")):
+        if re.search(label + r"[^，。]*\d+(?:\.\d+)?\s*(?:bp|个?基点)", question, re.I):
+            protected.add(key)
+    overrides = inferred.scope.model_dump(include=fields - protected)
+    bound = Scope.model_validate({**scope.model_dump(), **overrides})
+    return Design(scope=bound, tasks=inferred.tasks)
+
+
 class PlannerAgent:
     """Decompose a research goal into a validated DAG, without choosing functions."""
 
@@ -301,14 +329,25 @@ class PlannerAgent:
         inferred = self.model.decide(
             "Planner",
             "只规划研究问题和依赖，不选函数。每个需要行情的任务都须依赖 prepare。"
-            "无法用标准目标表达的算法归为 custom。比较策略使用 comparison。"
+            "prepare 已含预热、行情冻结与缺失检查。coverage 仅用于询问全库覆盖。"
+            "同一股票池比较多策略时只建一个 comparison，已含所有策略回测。"
+            "一个 costs 可对全部比较组各做一次成本检验。等权风险用 risk。"
+            "scope.strategy 是默认策略，必须保留输入值，绝不能为 null。"
+            "仅在单策略任务上填写 tasks[].strategy，其他任务请省略此字段。"
+            "无依赖的分析并行，分别直接依赖 prepare。"
+            "event 仅限全市场 ST 戴帽或摘帽。其他事件定义或非标准算法用 custom，"
+            "同一实验的定义、计算、校验和文件导出合为一个完整 custom 任务。"
             "沿用提供的证券代码，不能猜测股票池。费用为小数，时间为 YYYY-MM-DD。",
             {"question": question, "prior": previous, "scope": scope.model_dump(), "cutoff": cutoff},
             Design,
         )
         if inferred and not scope.industries and inferred.scope.universe == scope.universe:
             if not inferred.scope.industries and all(task.industry is None for task in inferred.tasks):
-                return inferred, "模型规划"
+                objectives = [task.objective for task in inferred.tasks]
+                if "event" in objectives and not re.search(r"摘帽|戴帽|\bST\b", question, re.I):
+                    # This tool scans the entire ST universe, outside a custom stock grant.
+                    return self.compose(scope, ["custom"], question), "本地规划"
+                return _bind_assumptions(question, scope, inferred), "模型规划"
 
         previous_goals = list(dict.fromkeys(
             task["objective"] for task in previous.get("tasks", []) if task["objective"] != "prepare"

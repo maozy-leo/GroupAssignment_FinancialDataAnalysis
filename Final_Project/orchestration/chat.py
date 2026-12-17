@@ -37,6 +37,8 @@ class StudyInput:
 
 
 def _followup(question: str) -> bool:
+    if re.search("调整|增加|加入|再做|设为|重新|改为|改成|换成", question):
+        return False
     if re.search("上次|刚才|这次|刚刚|第.+次", question) and not re.search("更换|改|重新|再跑", question):
         return True
     if re.search(r"\d{6}|近.+年|\d{4}-|\d+/\d+|改|换|重新|回测|增加|比较|加入|调整|再做", question):

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import csv
 from importlib import import_module
 import inspect
+from io import StringIO
 import json
+import logging
 from pathlib import Path
 import re
 from types import FunctionType
@@ -18,6 +21,9 @@ from research_tools.contracts import StrictModel
 from workspace.artifacts import ArtifactContext
 
 from .model import Model
+
+
+LOGGER = logging.getLogger(__name__)
 
 
 class Findings(StrictModel):
@@ -42,7 +48,7 @@ def nominate(result: dict, context: ArtifactContext, review: list[str]) -> dict:
     if not provenance.get("tests_passed") or result["status"] != "success":
         raise ValueError("仅已通过测试的程序可以提交候选工具")
     attempt = provenance["attempts"]
-    refs = {ref["type"]: ref["id"] for ref in result["artifacts"]}
+    refs = {ref["type"]: ref["id"] for ref in result["artifacts"] if ref["format"] == "py"}
     manifest = {
         "maturity": "candidate",
         "version": "0.1.0",
@@ -98,7 +104,41 @@ def read_execution_log(log: str) -> str:
     """
     lines = re.findall(r'File "/input/(study|checks).py", line (\d+)', log)
     errors = re.findall(r"^([a-zA-Z]+Error)\b", log, flags=re.MULTILINE)
-    return f"{lines[-2:]} {errors[-1:] or ['WorkerFailure']}"
+    hints = {
+        "All arrays must be of the same length": "测试数据各列长度必须一致",
+        "AssertionError": "逐行复核独立小样本、预期值和边界，保留有效断言",
+        "NoAssertionExecutedError": "必须显式调用测试入口并执行 assert",
+        "JSON serializable": "将 numpy 标量转为 Python 基本类型",
+        "Permission denied": "只可写入当前工作目录",
+    }
+    hint = next((note for pattern, note in hints.items() if pattern in log), "")
+    return f"{lines[-2:]} {errors[-1:] or ['WorkerFailure']} {hint}".strip()
+
+
+def _csv_rows(content: bytes) -> int:
+    """Validate a generated CSV and count observations without exposing their values.
+
+    Args:
+        content: UTF-8 CSV bytes returned by the isolated worker.
+
+    Returns:
+        Number of records excluding the header and empty lines.
+    """
+    reader = csv.reader(StringIO(content.decode("utf-8-sig")), strict=True)
+    try:
+        header = next(reader, None)
+        if not header:
+            raise ValueError("CSV 缺少表头")
+        count = 0
+        for row in reader:
+            if not row:
+                continue
+            if len(row) != len(header):
+                raise ValueError("CSV 字段数量不一致")
+            count += 1
+    except csv.Error as error:
+        raise ValueError("CSV 格式无效") from error
+    return count
 
 
 class CodeAgent:
@@ -142,30 +182,59 @@ class CodeAgent:
         payload = {
             "request": request.inputs,
             "columns": check.provenance["columns"],
-            "library": {key: inspect_function(value) for key, value in library.items()},
+            "library": {
+                key: inspect_function(value) if ".features." in key else str(inspect.signature(value))
+                for key, value in library.items()
+            },
             "research_tools": [item["name"] for item in RESEARCH_REGISTRY.catalog()],
         }
         artifacts = []
         provenance = {"dataset_id": dataset_id, "maturity": "experimental"}
         reason = "未获得有效研究代码。请检查模型配置，或尝试已有研究方法。"
         for attempt in (1, 2):
+            repair = (
+                "上一版失败。必须根据 failure 和 previous 重新推算小样本并修复问题，"
+                "不可原样重发失败版本，不可删除、跳过或弱化断言。"
+                if attempt > 1 else ""
+            )
             script = self.model.decide(
                 "Code",
-                "编写可复现 Python 3.11 研究脚本 source 及独立 checks.py 测试 tests。"
+                repair + "编写可复现 Python 3.11 研究脚本 source 及独立 checks.py 测试 tests。"
                 "优先用 financial_core。可用 research_tools.MemoryContext(prices) 作为 L2 上下文，"
                 "对应 dataset_id='prices'。只读 duckdb.read_parquet('/input/prices.parquet').df()，"
-                "is_evaluation 为评分期。禁止未来数据、网络、系统命令。定义有文档的可测试函数，"
+                "date 为交易日期，adj_close 为复权收盘价，is_evaluation 布尔值为评分期。"
+                "先按 symbol、date 排序。禁止用未来数据生成信号，禁止网络、系统命令。"
+                "定义有文档的可测试函数，"
                 "使用类型注解和 Args、Returns 文档，超过三个参数的定义和调用每行一个参数。"
-                "用 main 入口将 {'metrics':{英文指标名:有限数字}} 写到当前目录 result.json。"
-                "可另存 PNG 或 CSV。测试从 study 导入被测函数，以独立小样本 assert 验证数值与时序。"
+                "在 if __name__ == '__main__' 下将 {'metrics':{英文指标名:有限数字}} "
+                "用 json.dump 写到工作目录 result.json，不能写入 /input。导出文件用英文文件名。"
+                "如要求导出明细，请用 UTF-8 CSV，含日期与对应指标的完整精度数值。"
+                "可另存 PNG。测试从 study 导入被测函数，以独立小样本 assert 验证数值与时序，"
+                "使用 len(样本) 确定日期数，测试用连续交易日序号。逐行手工核算预期值和边界，"
+                "若 n 行数据需要向前 k 期、向后 h 期，则有效位置只能在 range(k,n-h) 中。"
+                "不要在测试里复制被测算法。优先测试纯计算函数。"
+                "测试直接以 python checks.py 运行，必须显式调用测试函数，"
+                "无 pytest。脚本尽量简洁，先推算预期数值和有效行。只返回两个 JSON 字符串字段 source 和 tests，正确转义换行。"
                 "不能在给定数据下完成时拒绝捏造。",
                 payload,
                 Script,
             )
             if script is None:
+                if attempt == 1 and getattr(self.model, "enabled", False):
+                    payload.update(failure="上一回复无法解析，请精简程序并确保代码与测试为合法 JSON 字符串。")
+                    continue
                 break
             for name, source in (("study", script.source), ("checks", script.tests)):
                 artifacts.append(context.save_artifact(f"{name}_{attempt}", source.encode(), "py"))
+            LOGGER.info(
+                "Stored generated study and tests",
+                extra={
+                    "run_id": request.run_id,
+                    "source_id": artifacts[-2]["id"],
+                    "tests_id": artifacts[-1]["id"],
+                    "revision": attempt,
+                },
+            )
             try:
                 worker = self.manager.run(script, snapshot)
                 artifacts.append(context.save_artifact(
@@ -179,14 +248,27 @@ class CodeAgent:
                 if any(not key.isidentifier() or len(key) > 60 for key in findings.metrics):
                     raise ValueError("指标名应是简短标识符")
                 outputs = []
+                csv_rows = {}
                 for name in worker.files:
                     stem, suffix = name.rsplit(".", 1)
-                    outputs.append(context.save_artifact(stem, worker.inspect_artifact(name), suffix))
+                    content = worker.inspect_artifact(name)
+                    if suffix == "csv":
+                        csv_rows[name] = _csv_rows(content)
+                    outputs.append(context.save_artifact(stem, content, suffix))
             except (RuntimeError, OSError) as error:
                 reason = str(error)
                 break
             except (ValueError, KeyError) as error:
                 reason = f"脚本或产物不符合协议，{type(error).__name__}"
+                payload.update(previous=script.model_dump(), failure=reason)
+                continue
+
+            export = r"(?:导出|提供|保存|返回|生成)[^，。\n]{0,18}CSV"
+            question = request.inputs["question"]
+            if not csv_rows and re.search(export, question, re.I) and not re.search(
+                r"(?:不需要|无需|不用|不要|禁止)[^，。\n]*CSV", question, re.I
+            ):
+                reason = "没有返回所需的 CSV 文件"
                 payload.update(previous=script.model_dump(), failure=reason)
                 continue
 
@@ -196,7 +278,13 @@ class CodeAgent:
                 summary="自定义算法已在隔离环境通过测试并完成计算，等待审查",
                 metrics=findings.metrics,
                 artifacts=artifacts + outputs,
-                provenance={**provenance, "tests_passed": True, "attempts": attempt},
+                provenance={
+                    **provenance,
+                    "tests_passed": True,
+                    "attempts": attempt,
+                    "assertions_run": worker.assertions_run,
+                    "csv_rows": csv_rows,
+                },
             )
         return ToolResult(
             **identity,
