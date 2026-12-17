@@ -10,7 +10,7 @@ from dash import dcc, html
 from dash.development.base_component import Component
 
 IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,128}")
-ARTIFACT_FORMATS = {"png", "parquet", "py", "txt", "json", "csv"}
+ARTIFACT_FORMATS = {"png", "parquet", "py", "txt", "json", "csv", "md"}
 FIGURE_TITLES = {
     "equity_plot": "累计净值走势",
     "comparison_plot": "不同策略的净值对比",
@@ -145,6 +145,18 @@ def _progress(tasks: list[dict[str, Any]], running: bool) -> Component:
     ], className="chat-progress")
 
 
+def report_filename(identifier: str) -> str:
+    """Name a Markdown export consistently in the UI and download response.
+
+    Args:
+        identifier: Validated content digest of the report.
+
+    Returns:
+        ASCII file name with a digest prefix to distinguish saved reports.
+    """
+    return f"research-report-{identifier[:12]}.md"
+
+
 def _attachments(conversation: str, references: list[dict[str, str]]) -> list[Component]:
     """Link to the scoped artifact endpoint without embedding large payloads.
 
@@ -155,6 +167,7 @@ def _attachments(conversation: str, references: list[dict[str, str]]) -> list[Co
     Returns:
         Inline pictures and a list of downloadable evidence files.
     """
+    reports: list[Component] = []
     parts: list[Component] = []
     files: list[Component] = []
     for reference in references:
@@ -166,7 +179,14 @@ def _attachments(conversation: str, references: list[dict[str, str]]) -> list[Co
         label = reference["type"]
         caption = reference.get("caption", "")
         name = f"{caption}{label} · {identifier[:8]}.{extension}"
-        if extension == "png":
+        if extension == "md" and label == "final_report":
+            reports.append(html.A(
+                ["下载完整报告", html.Small("Markdown ↓")],
+                className="chat-download",
+                href=url,
+                download=report_filename(identifier),
+            ))
+        elif extension == "png":
             title = caption + FIGURE_TITLES.get(label, f"研究图表 · {label}")
             parts.append(html.Figure([
                 html.A(
@@ -188,7 +208,7 @@ def _attachments(conversation: str, references: list[dict[str, str]]) -> list[Co
             html.Summary(f"下载研究文件 · {len(files)}"),
             html.Div(files, className="chat-files"),
         ]))
-    return parts
+    return [*reports, *parts]
 
 
 def _reply(

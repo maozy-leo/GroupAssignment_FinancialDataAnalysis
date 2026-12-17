@@ -43,6 +43,7 @@ def _check_assignments(
     returns: pd.DataFrame,
     assignments: pd.DataFrame,
     effect: float,
+    intervention: str,
 ) -> dict[str, int | float]:
     """Verify every reassignment by regrouping daily stock returns.
 
@@ -50,6 +51,7 @@ def _check_assignments(
         returns: Daily simple returns [evaluation days, six stocks].
         assignments: Stored label table [assignments, fields].
         effect: Observed daily group contrast.
+        intervention: Assumed intervention date in YYYY-MM-DD format.
 
     Returns:
         Expected assignment count, two-sided tail count and share.
@@ -58,7 +60,7 @@ def _check_assignments(
     table = assignments.set_index("treated_symbols")
     if sorted(table.index) != [",".join(pair) for pair in labels]:
         raise AssertionError("标签置换未覆盖全部不同的处理组")
-    post = returns.index >= INTERVENTION
+    post = returns.index >= intervention
     extreme = 0
     for pair in labels:
         group = returns[list(pair)].mean(axis=1)
@@ -78,12 +80,13 @@ def _check_assignments(
     }
 
 
-def verify_did(reply: dict, context: ArtifactContext) -> dict:
+def verify_did(reply: dict, context: ArtifactContext, intervention: str = INTERVENTION) -> dict:
     """Audit group assignments, treatment timing, DID and pre-period checks.
 
     Args:
         reply: Successful ChatService reply containing a unique estimate_did call.
         context: Artifact permissions scoped to this run.
+        intervention: User-selected intervention date in YYYY-MM-DD format.
 
     Returns:
         Verified tool metrics. Any disagreement raises AssertionError.
@@ -97,7 +100,7 @@ def verify_did(reply: dict, context: ArtifactContext) -> dict:
     study = studies[0]
     params = study["provenance"]["parameters"]
     assigned = set(params["treated_symbols"])
-    if assigned != set(TREATED) or params["intervention_date"] != INTERVENTION:
+    if assigned != set(TREATED) or params["intervention_date"] != intervention:
         raise AssertionError("处理组或干预日期不符")
 
     refs = {ref["type"]: ref["id"] for ref in study["artifacts"]}
@@ -105,14 +108,14 @@ def verify_did(reply: dict, context: ArtifactContext) -> dict:
     panel = context.read_table(refs["did_panel"])
     if not panel["treated"].eq(panel["symbol"].isin(TREATED)).all():
         raise AssertionError("DID 处理组和对照组标签不符")
-    if not panel["post"].eq(panel["date"] >= INTERVENTION).all():
+    if not panel["post"].eq(panel["date"] >= intervention).all():
         raise AssertionError("DID 干预日期标记不符")
     outcomes = panel.pivot(index="date", columns="symbol", values="outcome")
     pd.testing.assert_frame_equal(returns, outcomes, check_dtype=False)
 
     treated = returns[list(TREATED)].mean(axis=1)
     control = returns[list(CONTROL)].mean(axis=1)
-    post = returns.index >= INTERVENTION
+    post = returns.index >= intervention
     gap = treated - control
     pre = gap[~post]
     split = len(pre) // 2
@@ -138,7 +141,12 @@ def verify_did(reply: dict, context: ArtifactContext) -> dict:
         "did": effect,
         "pretrend_slope": linear_regression(range(len(pre)), pre.to_list()).slope,
         "placebo_did": pre.iloc[split:].mean() - pre.iloc[:split].mean(),
-        **_check_assignments(returns, permutations, effect),
+        **_check_assignments(
+            returns,
+            permutations,
+            effect,
+            intervention,
+        ),
     }
     metrics = study["metrics"]
     for name, value in expected.items():

@@ -292,3 +292,56 @@ class ResearchChatTests(unittest.TestCase):
         self.assertIn("equity_curve", {ref["type"] for ref in baseline["artifacts"]})
         self.assertIn("comparison", {ref["type"] for ref in supplement["artifacts"]})
         self.assertEqual(self.service.get(self.thread)["messages"][-1]["tasks"], tasks)
+
+
+    def test_final_report_uses_only_reviewed_evidence_and_is_downloadable(self) -> None:
+        """Combine two checked studies, skipping the intervening answer and a failed run."""
+        initial = self.service.run(self.thread, QUESTION)
+        self.service.run(self.thread, "上次研究的最大回撤是哪一天？")
+        revised = self.service.run(self.thread, "只把滑点改为 8 个基点，其他条件不变")
+        failed = self.service.run(self.thread, "重新回测 000858.SZ，近三年收益")
+        self.assertEqual(failed["status"], "failed")
+        with patch.object(RESEARCH_REGISTRY, "invoke", side_effect=AssertionError):
+            report = self.service.run(self.thread, "比较第一次和第二次研究，写一份最终研究报告")
+        self.assertEqual(report["status"], "succeeded", report["content"])
+        self.assertEqual(report["source_runs"], [initial["run_id"], revised["run_id"]])
+        for study in (initial, revised):
+            self.assertIn(study["run_id"][:8], report["content"])
+        self.assertNotIn(failed["run_id"][:8], report["content"])
+        self.assertIn("费后策略", report["content"])
+        digest = _artifact(report, "final_report")
+        document, extension = self.service.artifact(self.thread, digest)
+        self.assertEqual(extension, "md")
+        self.assertEqual(document.decode(), report["content"])
+        with self.assertRaises(ValueError):
+            self.service.artifact(self.service.create(), digest)
+
+        repeated = self.service.run(self.thread, "汇总以上所有结果，生成完整报告")
+        self.assertEqual(repeated["source_runs"], report["source_runs"])
+        self.assertFalse(repeated["tasks"])
+        self.assertEqual(_artifact(repeated, "final_report"), digest)
+
+
+    def test_missing_evidence_blocks_final_report(self) -> None:
+        """Never publish a new report for a source whose immutable table is missing."""
+        initial = self.service.run(self.thread, QUESTION)
+        digest = _artifact(initial, "equity_curve")
+        (self.home / "objects" / f"{digest}.parquet").unlink()
+        report = self.service.run(self.thread, "结合上述结果，生成最终报告")
+        self.assertEqual(report["status"], "failed")
+        self.assertEqual(report["artifacts"], [])
+
+
+    def test_rebased_holdout_drawdown_and_return(self) -> None:
+        """Restrict an explicit holdout question to the out-of-sample part of the ledger."""
+        initial = self.service.run(self.thread, QUESTION)
+        context = ArtifactContext(self.service.workspace, initial["artifacts"])
+        ledger = context.read_table(_artifact(initial, "equity_curve"))
+        holdout = ledger.loc[ledger["segment"] == "OOS", "strategy_return"]
+        wealth = (1 + holdout).cumprod()
+        worst = (wealth / wealth.cummax().clip(lower=1) - 1).min()
+
+        reply = self.service.run(self.thread, "上次回测的样本外收益和最大回撤分别是多少？")
+        self.assertFalse(reply["tasks"])
+        self.assertIn(f"{wealth.iloc[-1] - 1:.2%}", reply["content"])
+        self.assertIn(f"{worst:.2%}", reply["content"])

@@ -12,7 +12,13 @@ from dash.development.base_component import Component
 from dash.exceptions import PreventUpdate
 from flask import Response, abort
 
-from .chat_results import ARTIFACT_FORMATS, IDENTIFIER, state_badge, transcript
+from .chat_results import (
+    ARTIFACT_FORMATS,
+    IDENTIFIER,
+    report_filename,
+    state_badge,
+    transcript,
+)
 from .runtime import DataCenter
 
 if TYPE_CHECKING:
@@ -44,6 +50,52 @@ def _validate_selection(current: str | None) -> None:
         raise ValueError("请从历史列表重新选择对话。")
 
 
+def _history_entry(thread: dict[str, str], current: str | None) -> Component:
+    """Keep navigation and deletion separate even when the history order changes.
+
+    Args:
+        thread: Conversation metadata at the last refresh.
+        current: ID open in this tab, or None for a draft.
+
+    Returns:
+        A keyed row containing a link and an independent deletion button.
+    """
+    identifier = thread["id"]
+    title = thread["title"]
+    is_running = thread["status"] == "running"
+    label = "研究进行中，结束后可删除" if is_running else f"删除对话「{title}」"
+    return html.Div(
+        [
+            dcc.Link(
+                [
+                    html.Strong(title),
+                    html.Div([
+                        html.Time(thread["updated_at"][:16].replace("T", " ")),
+                        state_badge(thread["status"]),
+                    ]),
+                ],
+                title=title,
+                href=_url(identifier),
+            ),
+            html.Button(
+                html.I(**{"aria-hidden": "true"}),
+                className="chat-delete",
+                type="button",
+                title=label,
+                disabled=is_running,
+                **{
+                    "aria-label": label,
+                    "aria-haspopup": "dialog",
+                    "data-conversation": identifier,
+                    "data-updated": thread["updated_at"],
+                },
+            ),
+        ],
+        key=identifier,
+        className="chat-entry is-active" if identifier == current else "chat-entry",
+    )
+
+
 def _history(threads: list[dict[str, str]], current: str | None) -> list[Component]:
     """Show conversation labels and current selection, without loading their content.
 
@@ -56,21 +108,35 @@ def _history(threads: list[dict[str, str]], current: str | None) -> list[Compone
     """
     if not threads:
         return [html.P("发送问题后，对话会自动保存在这里。", className="chat-no-history")]
-    return [
-        dcc.Link(
-            [
-                html.Strong(thread["title"]),
-                html.Div([
-                    html.Time(thread["updated_at"][:16].replace("T", " ")),
-                    state_badge(thread["status"]),
-                ]),
-            ],
-            title=thread["title"],
-            href=_url(thread["id"]),
-            className="is-active" if thread["id"] == current else "",
-        )
-        for thread in threads
-    ]
+    return [_history_entry(thread, current) for thread in threads]
+
+
+def _delete_dialog() -> Component:
+    """Build one modal outside the polling history list to preserve its target.
+
+    Returns:
+        Native dialog with cancellation as the first focusable action.
+    """
+    return html.Dialog(
+        [
+            html.H2("删除这段对话？", id="chat-delete-heading"),
+            html.Strong(id="chat-delete-title"),
+            html.P(
+                "此操作将永久删除这段对话和它的专属研究文件。"
+                "其他对话仍在使用的共享文件会保留。此操作无法撤销。",
+                id="chat-delete-detail",
+            ),
+            html.Div([
+                html.Button("取消", id="chat-delete-cancel", type="button"),
+                html.Button("确认删除", id="chat-delete-confirm", type="button"),
+            ]),
+        ],
+        id="chat-delete-dialog",
+        **{
+            "aria-labelledby": "chat-delete-heading",
+            "aria-describedby": "chat-delete-title chat-delete-detail",
+        },
+    )
 
 
 def _sidebar(
@@ -220,10 +286,13 @@ def chat_page(params: dict[str, str], cutoff: str) -> list[Component]:
     return [
         dcc.Store(id="chat-current", data=current),
         dcc.Store(id="chat-revision"),
+        dcc.Store(id="chat-delete-target"),
         dcc.Store(id="chat-rendered", data=record["updated_at"] if record else ""),
         dcc.Interval(id="chat-tick", interval=1200, disabled=not is_polling),
         html.Div([
             _sidebar(threads, current, cutoff),
+            _delete_dialog(),
+            html.Div(id="chat-delete-feedback", role="status"),
             html.Section([
                 html.Header([
                     html.H1(title, title=title),
@@ -262,11 +331,13 @@ def _serve_artifact(conversation: str, identifier: str) -> Response:
         abort(404)
 
     disposition = "inline" if is_image else "attachment"
+    filename = report_filename(identifier) if extension == "md" else f"{identifier}.{extension}"
+    mimetypes = {"png": "image/png", "md": "text/markdown"}
     return Response(
         content,
-        mimetype="image/png" if is_image else "application/octet-stream",
+        mimetype=mimetypes.get(extension, "application/octet-stream"),
         headers={
-            "Content-Disposition": f'{disposition}; filename="{identifier}.{extension}"',
+            "Content-Disposition": f'{disposition}; filename="{filename}"',
             "Cache-Control": "private, no-store",
             "X-Content-Type-Options": "nosniff",
             "Cross-Origin-Resource-Policy": "same-origin",
@@ -297,6 +368,56 @@ def register_chat(app: Dash, center: DataCenter) -> None:
             response.headers.add("Content-Security-Policy", "img-src 'self' data: blob:")
             response.headers["Referrer-Policy"] = "no-referrer"
         return response
+
+    @app.callback(
+        Output("route", "search", allow_duplicate=True),
+        Output("chat-revision", "data", allow_duplicate=True),
+        Output("chat-delete-feedback", "children"),
+        Input("chat-delete-confirm", "n_clicks"),
+        State("chat-delete-target", "data"),
+        State("chat-current", "data"),
+        prevent_initial_call=True,
+    )
+    def delete_conversation(
+        clicks: int | None,
+        target: dict[str, str] | None,
+        current: str | None,
+    ) -> tuple:
+        """Delete only the version shown when the user opened the confirmation.
+
+        Args:
+            clicks: Number of explicit confirmation clicks in this page.
+            target: Conversation ID and timestamp captured from the selected row.
+            current: Conversation currently displayed, or None for a draft.
+
+        Returns:
+            Navigation for a deleted current chat, a refresh for another chat,
+            and feedback when the user remains on the same page.
+        """
+        if type(clicks) is not int or clicks < 1:
+            raise PreventUpdate
+        try:
+            _validate_selection(current)
+            if not isinstance(target, dict) or not target.get("id"):
+                raise ValueError("请重新选择要删除的对话。")
+            identifier = target["id"]
+            _validate_selection(identifier)
+            updated_at = target.get("updated_at")
+            if not isinstance(updated_at, str) or not updated_at:
+                raise ValueError("请重新选择要删除的对话。")
+
+            # Check both version and running state inside the deletion transaction.
+            removed = _chat().delete(identifier, expected_updated_at=updated_at)
+        except ValueError as error:
+            return no_update, no_update, html.Span(str(error), role="alert", key=str(clicks))
+        except (RuntimeError, OSError):
+            notice = html.Span("无法删除对话，请稍后重试。", role="alert", key=str(clicks))
+            return no_update, no_update, notice
+
+        if identifier == current:
+            return NEW_CHAT, no_update, no_update
+        notice = f"已删除对话和 {removed} 个专属文件。" if removed else "已删除对话。"
+        return no_update, f"deleted-{identifier}", html.Span(notice, key=identifier)
 
     @app.callback(
         Output("route", "search", allow_duplicate=True),
@@ -372,7 +493,7 @@ def register_chat(app: Dash, center: DataCenter) -> None:
         """Refresh the open conversation and stop polling when all work is done.
 
         Args:
-            _revision: Trigger on a successful submission.
+            _revision: Trigger on a successful submission or history deletion.
             _ticks: Timer for active jobs, including background conversations.
             current: Conversation displayed in this tab.
             rendered: Timestamp of the last rendered checkpoint in this tab.
@@ -389,7 +510,7 @@ def register_chat(app: Dash, center: DataCenter) -> None:
             # conversation is the only one with an updated checkpoint.
             selected = next((item for item in threads if item["id"] == current), None)
             unchanged = selected and selected["updated_at"] == rendered
-            if not current or (ctx.triggered_id == "chat-tick" and unchanged):
+            if not current or unchanged:
                 return history, *([no_update] * 5), is_done, no_update
             record = _chat().get(current)
         except (ValueError, OSError, RuntimeError):

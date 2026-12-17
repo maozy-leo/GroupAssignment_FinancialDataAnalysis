@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from graphlib import CycleError, TopologicalSorter
 import re
 from typing import Annotated, Literal, Self
@@ -19,6 +20,14 @@ from .model import Model
 
 Strategy = Literal["moving_average_cross", "momentum", "buy_and_hold"]
 Industry = Literal["银行", "医药", "科技"]
+DATE = r"\d{4}-\d{2}-\d{2}"
+CHANGE_VALUE = (
+    r"(?:改[为成到至用]|调整[到为至]|设置?为|换成|(?:提高|降低|上调|下调|延长|缩短)[到至])"
+)
+ASSIGNMENT = rf"\s*(?:{CHANGE_VALUE}|为|是|[:：])?\s*"
+HOLD_OTHER_SETTINGS = (
+    r"(?:其余|其他|其它)(?:条件|参数|假设|设置)?(?:保持)?不变|(?:只|仅)(?:把|将|调整|修改|改变)"
+)
 Objective = Literal[
     "prepare", "coverage", "market", "performance", "backtest", "comparison",
     "robustness", "sensitivity", "costs", "stress", "factor", "factors",
@@ -268,17 +277,29 @@ def _objectives(text: str, previous: list[Objective]) -> list[Objective]:
 
 
 def _date_range_options(text: str, cutoff: str) -> dict[str, str]:
-    """Read an explicit or relative evaluation interval for the Planner Agent.
+    """Separate the experiment period from intervention and holdout cutoffs.
 
     Args:
-        text: Question after removing a separate intervention date.
+        text: Research question, possibly changing only one dated assumption.
         cutoff: Most recent available market session in YYYY-MM-DD format.
 
     Returns:
         Explicit date fields to merge into the conversation's research scope.
     """
     options: dict[str, str] = {}
-    dates = re.findall(r"\d{4}-\d{2}-\d{2}", text)
+    # A revised split can be the only date in the question. It must never
+    # replace the start of the period from which the training sample is built.
+    split = r"样本外(?:的)?(?:起始日期|起始日|开始日期|开始日|起点|起始|开始|切分点|日期|从)"
+    for field, pattern in (
+        ("intervention_date", rf"(?:干预|政策|事件)(?:日期|日|时间|时点)?{ASSIGNMENT}({DATE})"),
+        ("oos_start", rf"{split}{ASSIGNMENT}({DATE})"),
+        ("oos_start", rf"({DATE})\s*(?:起|开始)\s*(?:作为|为)?样本外"),
+        ("end", rf"(?:截止日|结束日|终点|截至){ASSIGNMENT}({DATE})"),
+    ):
+        if match := re.search(pattern, text):
+            options[field] = match[1]
+            text = text[:match.start()] + text[match.end():]
+    dates = re.findall(DATE, text)
     if dates:
         options["start"] = dates[0]
     if len(dates) >= 2:
@@ -309,7 +330,7 @@ def _study_options(text: str) -> dict:
         ("佣金", "commission"),
         ("(?:卖出税费|印花税)", "sell_tax"),
     ):
-        pattern = label + r"\s*(?:改为|改成|调整到|调整为|设为|为)?\s*(\d+(?:\.\d+)?)\s*(?:bp|个?基点)"
+        pattern = label + ASSIGNMENT + r"(\d+(?:\.\d+)?)\s*(?:bp|个?基点)"
         if cost := re.search(pattern, text, re.I):
             options[field] = float(cost[1]) / 10000
 
@@ -320,16 +341,25 @@ def _study_options(text: str) -> dict:
     )
     if costs:
         options["cost_multipliers"] = [float(item) for item in re.findall(number, costs[1])]
-    horizons = re.search(
-        rf"(?:未来|预测期[为是]?|预测)\s*(\d+(?:{separator}\d+)*)\s*个?(?:交易)?[日天]", text
-    )
+    lookback = r"(?:回看|回溯)(?:窗口|周期|期|天数)?|(?:因子|动量|低波动)(?:计算)?(?:窗口|周期)"
+    if history := re.search(rf"(?:{lookback}){ASSIGNMENT}(\d+)", text):
+        options["lookback"] = int(history[1])
+    elif history := re.search(r"(\d+)\s*日(?:动量|低波动)", text):
+        options["lookback"] = int(history[1])
+
+    unit = r"\s*个?(?:交易)?[日天]"
+    periods = rf"(\d+(?:(?:{unit})?{separator}\d+)*){unit}"
+    horizons = re.search(rf"(?:未来|预测(?:期限|期|窗口|周期)?|前瞻期){ASSIGNMENT}{periods}", text)
+    if not horizons and ("预测" in text or "因子" in text):
+        horizons = re.search(periods + r"后", text)
+    if not horizons and "预测" in text and "lookback" not in options:
+        horizons = re.search(periods, text)
     if horizons:
         days = [int(item) for item in re.findall(r"\d+", horizons[1])]
+        # The tool adapter gives the grid priority, even for a single-day revision.
         options["horizons"] = days
         if days[0] <= 30:
             options["horizon"] = days[0]
-    elif "预测" in text and (period := re.search(r"(\d+)\s*个?(?:交易)?[日天]", text)):
-        options["horizon"] = int(period[1])
     if "戴帽" in text or "摘帽" in text:
         if window := re.search(r"(\d+)\s*个?(?:交易)?[日天]", text):
             options["window"] = int(window[1])
@@ -340,9 +370,6 @@ def _study_options(text: str) -> dict:
         options["include_composite"] = True
     if cap := re.search(r"(?:单股|单只)[^\d，。]{0,10}(\d+(?:\.\d+)?)\s*[%％]", text):
         options["max_weight"] = float(cap[1]) / 100
-    split = re.search(r"(\d{4}-\d{2}-\d{2})\s*(?:起|开始)(?:作为|为)?样本外", text)
-    if split:
-        options["oos_start"] = split[1]
     return options
 
 
@@ -358,11 +385,6 @@ def _local_scope(text: str, previous: dict, cutoff: str) -> Scope:
         Checked interval, universe and financial assumptions.
     """
     settings = dict(previous)
-    date_pattern = r"\d{4}-\d{2}-\d{2}"
-    intervention = re.search(rf"(?:干预|政策|事件)(?:日期|日|时间)?[为是：:\s]*({date_pattern})", text)
-    if intervention:
-        settings["intervention_date"] = intervention[1]
-        text = text.replace(intervention[0], "")
     settings.update(_date_range_options(text, cutoff))
     symbols = _symbols(text)
     if symbols:
@@ -374,28 +396,29 @@ def _local_scope(text: str, previous: dict, cutoff: str) -> Scope:
         settings.update(industries=groups, universe=[])
         if size := re.search(r"前\s*(\d+)\s*[只名家]", text):
             settings["sample_size"] = int(size[1])
-    if treatment := re.search(r"处理组[为是：:\s]*([^，,。\n]+)", text):
-        settings["treated_symbols"] = _symbols(treatment[1])
+    # A follow-up may name both groups just to say they are unchanged.
+    if symbols and (treatment := re.search(r"处理组[为是：:\s]*([^，,。\n]+)", text)):
+        treated = _symbols(treatment[1].split("对照组", 1)[0])
+        if treated:
+            settings["treated_symbols"] = treated
     settings.setdefault("end", cutoff)
     default_start = pd.Timestamp(settings["end"]) - pd.DateOffset(years=2)
     settings.setdefault("start", default_start.date().isoformat())
-    if match := re.search(r"(\d+)\s*日动量", text):
-        settings["lookback"] = int(match[1])
     pairs = re.findall(r"(?<!\d)(\d{1,3})\s*[/／]\s*(\d{1,4})(?!\d)", text)
     if pairs:
         settings["variants"] = [Variant(fast=int(fast), slow=int(slow)) for fast, slow in pairs]
     if "均线" in text or pairs:
         settings["strategy"] = "moving_average_cross"
-    elif "动量" in text:
+    elif "动量" in text and "因子" not in text:
         settings["strategy"] = "momentum"
     if "因子" in text:
-        settings["factor"] = "momentum" if "动量" in text else "low_volatility"
-        horizon = re.search(r"(\d+)日后", text)
-        settings["horizon"] = int(horizon[1]) if horizon else 1
+        if "动量" in text or "低波动" in text:
+            settings["factor"] = "momentum" if "动量" in text else "low_volatility"
+        settings.setdefault("horizon", 1)
     if "摘帽" in text or "戴帽" in text:
         settings["direction"] = "exit" if "摘帽" in text else "enter"
-    for label, period in (("每日", "daily"), ("每周", "weekly"), ("每月", "monthly")):
-        if label in text:
+    for label, period in (("日", "daily"), ("周", "weekly"), ("月", "monthly")):
+        if f"每{label}" in text or f"{label}频" in text:
             settings["rebalance"] = period
     settings.update(_study_options(text))
     return Scope.model_validate(settings)
@@ -414,20 +437,19 @@ def _bind_assumptions(question: str, scope: Scope, inferred: Design) -> Design:
     """
     fields = set(inferred.scope.model_fields_set)
     protected = {"universe", "industries", *_study_options(question)}
-    if re.search("其他参数不变|其余不变|只把|仅调整", question):
+    if re.search(HOLD_OTHER_SETTINGS, question):
         return Design(scope=scope, tasks=inferred.tasks)
     if scope.industries:
         protected.add("sample_size")
     if scope.treated_symbols:
         protected.update({"treated_symbols", "intervention_date"})
-    if re.search("每日|每周|每月", question):
+    if re.search("每[日周月]|[日周月]频", question):
         protected.add("rebalance")
-    if re.search(r"\d{4}-\d{2}-\d{2}|近.+年", question):
+    if re.search(rf"{DATE}|近.+年", question):
         protected.update({"start", "end"})
+        protected.update(_date_range_options(question, scope.end))
     if re.search(r"\d+\s*[/／]\s*\d+", question):
         protected.add("variants")
-    if re.search(r"\d+\s*日动量", question):
-        protected.add("lookback")
     overrides = inferred.scope.model_dump(include=fields - protected)
     bound = Scope.model_validate({**scope.model_dump(), **overrides})
     return Design(scope=bound, tasks=inferred.tasks)
@@ -486,6 +508,53 @@ def _scope_methods(question: str, design: Design) -> Design:
     return Design(scope=design.scope, tasks=tasks)
 
 
+def _parameter_revision(question: str, previous: dict, scope: Scope) -> Design | None:
+    """Recognize a controlled rerun of the preceding study.
+
+    Args:
+        question: Current request, including any explicit change in assumptions.
+        previous: A preceding experiment's serialized design, or an empty mapping.
+        scope: Locally resolved settings after applying the user's changes.
+
+    Returns:
+        The original graph under the revised settings, or None for a new design.
+    """
+    if not previous.get("tasks") or re.search("新增|另外|另做|追加|增加|加入|改做|同时做", question):
+        return None
+    before = previous["scope"]
+    changed = {key for key, value in scope.model_dump().items() if before.get(key) != value}
+    if changed.intersection({"universe", "industries", "treated_symbols", "strategy"}):
+        return None
+    if not re.search(HOLD_OTHER_SETTINGS, question) and not re.search(CHANGE_VALUE, question):
+        if changed not in ({"oos_start"}, {"intervention_date"}):
+            return None
+    if not changed and not _study_options(question):
+        return None
+
+    return Design.model_validate({"scope": scope, "tasks": previous["tasks"]})
+
+
+def _branches(design: Design) -> Counter:
+    """Identify equivalent tasks independently of generated names and ordering.
+
+    Args:
+        design: Single-sample or industry-expanded research graph.
+
+    Returns:
+        Multiplicity of each branch and its immediate prerequisite objectives.
+    """
+    by_id = {task.id: task.objective for task in design.tasks}
+    return Counter(
+        (
+            task.industry,
+            task.objective,
+            task.strategy,
+            tuple(sorted(by_id[parent] for parent in task.parents)),
+        )
+        for task in design.tasks
+    )
+
+
 class PlannerAgent:
     """Decompose a research goal into a validated DAG, without choosing functions."""
 
@@ -505,6 +574,7 @@ class PlannerAgent:
         """
         cutoff = str(MarketDataStore().inspect()["end"])
         scope = _local_scope(question, previous.get("scope", {}), cutoff)
+        revision = _parameter_revision(question, previous, scope)
         inferred = self.model.decide(
             "Planner",
             "只规划研究问题和依赖，不选函数。每个需要行情的任务都须依赖 prepare。"
@@ -522,6 +592,7 @@ class PlannerAgent:
             "allocation 含最小方差、单股约束，提供 oos_start 时还包含样本外等权对比、"
             "风险贡献和图，无须另建风险或组合任务。"
             "保留输入 scope 的数值、样本、费用和窗口，尤其是 horizons 和 cost_multipliers。"
+            "若用户仅调整实验参数，沿用 prior 中原有任务类型和依赖，更新目标中的相关数值。"
             "scope.strategy 是默认策略，必须保留输入值，绝不能为 null。"
             "仅在单策略任务上填写 tasks[].strategy，其他任务请省略此字段。"
             "无依赖的分析并行，分别直接依赖 prepare。"
@@ -536,6 +607,13 @@ class PlannerAgent:
             and set(inferred.scope.universe) == set(scope.universe)
             and set(inferred.scope.industries) == set(scope.industries)
         ):
+            if revision:
+                # A request such as “change prediction horizons” can belong to
+                # a factor study. Never silently substitute a new classifier DAG.
+                candidate = _expand_industries(inferred)
+                if _branches(candidate) == _branches(revision):
+                    return Design(scope=scope, tasks=candidate.tasks), "模型规划"
+                return revision, "本地规划"
             objectives = [task.objective for task in inferred.tasks]
             if "event" in objectives and not re.search(r"摘帽|戴帽|\bST\b", question, re.I):
                 # This tool scans the entire ST universe, outside a custom stock grant.
@@ -543,6 +621,8 @@ class PlannerAgent:
             bound = _bind_assumptions(question, scope, inferred)
             return _expand_industries(_scope_methods(question, bound)), "模型规划"
 
+        if revision:
+            return revision, "本地规划"
         previous_goals = list(dict.fromkeys(
             task["objective"] for task in previous.get("tasks", []) if task["objective"] != "prepare"
         ))

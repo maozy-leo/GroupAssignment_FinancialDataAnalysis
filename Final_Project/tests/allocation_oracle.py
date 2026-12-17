@@ -80,17 +80,18 @@ def verify_ledgers(
                 _close(metrics[f"{symbol}_weight"], weights[symbol])
 
 
-def _check_fit(training: pd.DataFrame, weights: pd.Series) -> None:
+def _check_fit(training: pd.DataFrame, weights: pd.Series, cap: float) -> None:
     """Check optimality of the capped allocation without calling the production optimizer.
 
     Args:
         training: Daily training returns [training days, stocks].
         weights: Fitted target vector [stocks], indexed by symbol.
+        cap: Expected upper bound per security as a fraction.
 
     Returns:
         None. Rejects infeasible or materially suboptimal allocations.
     """
-    if not weights.between(0, CAP).all():
+    if not weights.between(0, cap).all():
         raise AssertionError("最小方差组合违反非负或单股上限约束")
     _close(weights.sum(), 1.0)
     # A feasible transfer from a held stock to one below the cap cannot reduce
@@ -98,17 +99,18 @@ def _check_fit(training: pd.DataFrame, weights: pd.Series) -> None:
     covariance = training.cov()
     marginal = covariance @ weights
     source = marginal[weights > 1e-8].max()
-    destination = marginal[weights < CAP - 1e-8].min()
+    destination = marginal[weights < cap - 1e-8].min()
     if source - destination > 2e-6 * np.trace(covariance):
         raise AssertionError("仅用训练期协方差可进一步降低组合方差")
 
 
-def verify_allocation(reply: dict, context: ArtifactContext) -> dict:
+def verify_allocation(reply: dict, context: ArtifactContext, cap: float = CAP) -> dict:
     """Audit the PORTFOLIO live study using only its authenticated price snapshot.
 
     Args:
         reply: Completed ChatService response for the six-stock study.
         context: Artifact access restricted to the response's grants.
+        cap: Upper limit requested for this study, supplied independently of model outputs.
 
     Returns:
         The verified tool metrics, including decimal returns and risk shares.
@@ -122,7 +124,7 @@ def verify_allocation(reply: dict, context: ArtifactContext) -> dict:
     result = results[0]
     metrics = result["metrics"]
     source = result["provenance"]
-    expected = {"dataset_id": source["dataset_id"], "oos_start": CUTOFF, "max_weight": CAP}
+    expected = {"dataset_id": source["dataset_id"], "oos_start": CUTOFF, "max_weight": cap}
     if source["parameters"] != expected:
         raise AssertionError("组合参数与指定快照、切分日或单股上限不符")
     if source["rebalance"] != "daily" or source["return_basis"] != "gross":
@@ -153,7 +155,7 @@ def verify_allocation(reply: dict, context: ArtifactContext) -> dict:
         for ref in result["artifacts"] if ref["format"] == "parquet"
     }
     weights = tables["weights"].set_index("symbol")["min_variance"].sort_index()
-    _check_fit(training, weights)
+    _check_fit(training, weights, cap)
     _close(pd.Series(source["portfolio_weights"]).sort_index(), weights)
     _close(metrics["max_weight"], weights.max())
     verify_ledgers(test, tables, metrics)

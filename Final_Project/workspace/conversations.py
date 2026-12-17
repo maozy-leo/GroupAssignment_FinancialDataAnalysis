@@ -5,11 +5,15 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import stat
 from collections.abc import Iterator
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import uuid4
+
+from .artifacts import object_name
 
 
 def _alive(pid: int) -> bool:
@@ -26,6 +30,90 @@ def _now() -> str:
 
 def _dump(value: dict) -> str:
     return json.dumps(value, ensure_ascii=False, allow_nan=False)
+
+
+def _reply_objects(reply: dict) -> set[str]:
+    """Read all published file references, including older unindexed exchanges.
+
+    Args:
+        reply: Stored assistant checkpoint.
+
+    Returns:
+        Unique filenames. Results may contain formats hidden by the UI's ID deduplication.
+    """
+    references = list(reply.get("artifacts", []))
+    for task in reply.get("tasks", []):
+        for result in task.get("results", []):
+            references.extend(result.get("artifacts", []))
+    return {object_name(ref["id"], ref["format"]) for ref in references}
+
+
+def _exclusive_objects(connection: sqlite3.Connection, conversation_id: str) -> set[str]:
+    """Find the thread's files under the same write lock as publication.
+
+    Args:
+        connection: SQLite transaction blocking new publications and checkpoints.
+        conversation_id: Thread being deleted.
+
+    Returns:
+        Filenames with no references outside the selected conversation.
+    """
+    owned: set[str] = set()
+    retained: set[str] = set()
+    for owner, digest, extension in connection.execute(
+        "SELECT conversation, digest, extension FROM exchange_objects JOIN exchanges USING(run_id)"
+    ):
+        target = owned if owner == conversation_id else retained
+        target.add(object_name(digest, extension))
+    for owner, reply in connection.execute("SELECT conversation, reply FROM exchanges"):
+        target = owned if owner == conversation_id else retained
+        target.update(_reply_objects(json.loads(reply)))
+
+    # Older workspaces can also contain independent, archived Parquet experiments.
+    archived = connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='runs'"
+    ).fetchone()
+    if archived:
+        for (digest,) in connection.execute(
+            "SELECT value FROM runs, json_tree(runs.record) WHERE key='sha256'"
+        ):
+            retained.add(object_name(digest, "parquet"))
+    return owned - retained
+
+
+def _detach_thread(
+    connection: sqlite3.Connection,
+    conversation_id: str,
+    expected_updated_at: str | None,
+) -> set[str]:
+    """Reserve the writer lock, remove the thread records and return unshared files.
+
+    Args:
+        connection: New transaction, committed by the caller after file staging.
+        conversation_id: Thread selected for deletion.
+        expected_updated_at: Timestamp of the confirmed thread, if supplied.
+
+    Returns:
+        Validated private filenames for this thread.
+    """
+    connection.execute("BEGIN IMMEDIATE")
+    thread = connection.execute(
+        "SELECT status, updated_at FROM conversations WHERE id=?", (conversation_id,)
+    ).fetchone()
+    if not thread:
+        raise ValueError("没有找到指定的研究对话")
+    if thread["status"] == "running":
+        raise ValueError("研究进行中，请先停止并等待本轮结束再删除")
+    if expected_updated_at is not None and thread["updated_at"] != expected_updated_at:
+        raise ValueError("对话已更新，请刷新后重试。")
+    try:
+        names = _exclusive_objects(connection, conversation_id)
+    except (ValueError, TypeError, KeyError, AttributeError) as error:
+        raise ValueError("研究产物记录异常，未删除对话") from error
+
+    connection.execute("DELETE FROM exchanges WHERE conversation=?", (conversation_id,))
+    connection.execute("DELETE FROM conversations WHERE id=?", (conversation_id,))
+    return names
 
 
 def stop_tasks(message: dict, status: str) -> None:
@@ -60,6 +148,11 @@ class ConversationStore:
                     question TEXT NOT NULL, reply TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS exchange_history ON exchanges(conversation);
+                CREATE TABLE IF NOT EXISTS exchange_objects (
+                    run_id TEXT NOT NULL REFERENCES exchanges(run_id) ON DELETE CASCADE,
+                    digest TEXT NOT NULL, extension TEXT NOT NULL,
+                    PRIMARY KEY (run_id, digest, extension)
+                );
             """)
             connection.execute("BEGIN IMMEDIATE")
             pending = connection.execute(
@@ -79,6 +172,7 @@ class ConversationStore:
         """
         with closing(sqlite3.connect(self.database, timeout=10)) as connection, connection:
             connection.row_factory = sqlite3.Row
+            connection.execute("PRAGMA foreign_keys = ON")
             yield connection
 
 
@@ -119,6 +213,56 @@ class ConversationStore:
                 "SELECT id,title,updated_at,status FROM conversations ORDER BY updated_at DESC"
             )
             return [dict(row) for row in rows]
+
+
+    def delete(
+        self,
+        conversation_id: str,
+        objects: Path,
+        *,
+        expected_updated_at: str | None = None,
+    ) -> int:
+        """Remove a thread and stage its private files until the deletion commits.
+
+        Args:
+            conversation_id: ID of the selected inactive thread.
+            objects: Workspace directory containing the immutable files.
+            expected_updated_at: Optional comparison with the confirmed version.
+
+        Returns:
+            Number of files actually removed.
+
+        Raises:
+            ValueError: The thread is missing, active, or contains unsafe references.
+        """
+        if objects != self.database.parent / "objects" or objects.is_symlink():
+            raise ValueError("研究产物目录无效，未删除对话")
+        removed = 0
+        try:
+            with (
+                self.connection() as connection,
+                TemporaryDirectory(dir=objects) as staging,
+                ExitStack() as rollback,
+            ):
+                names = _detach_thread(connection, conversation_id, expected_updated_at)
+                for name in sorted(names):
+                    path = objects / name
+                    try:
+                        mode = path.lstat().st_mode
+                    except FileNotFoundError:
+                        continue
+                    if not stat.S_ISREG(mode):
+                        raise ValueError("研究产物必须为普通文件，未删除对话")
+                    staged = path.rename(Path(staging) / name)
+                    rollback.callback(staged.replace, path)
+                    removed += 1
+                connection.commit()
+                rollback.pop_all()
+        except sqlite3.Error as error:
+            raise RuntimeError("删除研究记录失败，请稍后重试") from error
+        except OSError as error:
+            raise RuntimeError("清理研究文件失败，请检查目录权限") from error
+        return removed
 
 
     def get(self, conversation_id: str) -> dict:

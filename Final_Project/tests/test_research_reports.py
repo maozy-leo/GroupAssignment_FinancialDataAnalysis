@@ -209,3 +209,43 @@ class ResearchReportTests(TestCase):
         self.assertIn("每周首个评分交易日调仓", report)
         self.assertIn("银行 | 8/35 双均线 | 25.00% / -20.00% | 18.00% / -23.00% | -7.00", report)
         self.assertIn("`r1.study` · `transaction_cost_test`", report)
+
+
+    def test_synthesis_keeps_matching_forecasts_and_untrusted_numbers_separate(self) -> None:
+        """Compare one forecast twice without conflating identical task IDs or accepting invented metrics."""
+        scores = {
+            "n_samples": 717,
+            "n_folds": 5,
+            "auc": 0.51,
+            "f1": 0.23,
+            "baseline_f1": 0.0,
+            "accuracy": 0.55,
+            "baseline_accuracy": 0.54,
+            "latest_proba_up": 0.41,
+        }
+        prediction = _result("train_predictor", scores, horizon=10)
+        prediction["provenance"]["dataset_id"] = "frozen-sample"
+        scope = Scope(
+            universe=["600519.SH"],
+            start="2023-01-03",
+            end="2025-12-31",
+        )
+        task = {"goal": "预测涨跌", "objective": "prediction", "results": [prediction]}
+        sources = {
+            number: {
+                "run_id": f"study_{number}",
+                "question": "预测未来十日涨跌",
+                "design": {"scope": scope.model_dump()},
+                "tasks": [task],
+            }
+            for number in (1, 2)
+        }
+        model = Mock()
+        model.decide.return_value.text = "准确率为 99.9%。F1 对类别不均衡敏感。"
+        report = ReportAgent(model).combine("汇总以上所有结果，生成完整报告", sources)
+        self.assertIn("10 日预测的各次评分一致", report)
+        self.assertNotIn("99.9%", report)
+        self.assertIn("F1 对类别不均衡敏感。", report)
+        for number in sources:
+            self.assertIn(f"| 研究 {number} | 10 日 |", report)
+            self.assertIn(f"研究 {number} · `study_{number}`", report)

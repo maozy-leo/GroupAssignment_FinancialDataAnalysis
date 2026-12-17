@@ -248,10 +248,14 @@ def _strategy_inputs(job: Assignment, step: Step) -> dict:
         Method inputs without the authorized dataset reference.
     """
     scope = job.design.scope
-    execution = scope.model_dump(include={"rebalance", "commission", "slippage", "sell_tax"})
-    if step.tool == "compare_strategies":
-        return {"strategies": _strategies(job, compare=True), "execution": execution}
+    execution = scope.model_dump(
+        include={"rebalance", "commission", "slippage", "sell_tax", "max_weight"},
+    )
     params = {"execution": execution}
+    if scope.oos_start:
+        params["oos_start"] = scope.oos_start
+    if step.tool == "compare_strategies":
+        return {**params, "strategies": _strategies(job, compare=True)}
     if "strategy" not in step.inputs:
         params.update(_strategies(job)[0])
     if step.tool == "parameter_sensitivity" and len(scope.variants) > 1:

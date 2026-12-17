@@ -160,7 +160,11 @@ class Scheduler:
                         task=tasks[key],
                         question=question,
                         design=design,
-                        context=ArtifactContext(self.workspace, self._grants(node, nodes)),
+                        context=ArtifactContext(
+                            self.workspace,
+                            self._grants(node, nodes),
+                            run_id=reply["run_id"],
+                        ),
                         snapshot=(
                             self.snapshots.get(node.get("industry")) if node["agent"] == "Data" else None
                         ),

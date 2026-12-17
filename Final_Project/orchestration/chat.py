@@ -17,7 +17,7 @@ from workspace.conversations import ConversationStore, stop_tasks
 
 from .assessment import Commentary, ReportAgent, ReviewerAgent, summaries
 from .coding import nominate
-from .design import Design, PlannerAgent
+from .design import CHANGE_VALUE, Design, PlannerAgent
 from .model import Model
 from .scheduler import Scheduler
 
@@ -36,14 +36,49 @@ class StudyInput:
     prior: dict | None
 
 
+NEW_EXPERIMENT = re.compile(
+    rf"{CHANGE_VALUE}|调整|增加|加入|再做|设为|重新|再[跑测算]|改用|换用|仅把|只把"
+)
+ORDINAL = re.compile(r"第\s*([一二两三四五六七八九十]|\d+)\s*[次轮份]")
+
+
 def _followup(question: str) -> bool:
-    if re.search("调整|增加|加入|再做|设为|重新|改为|改成|换成", question):
+    if NEW_EXPERIMENT.search(question):
         return False
-    if re.search("上次|刚才|这次|刚刚|第.+次", question) and not re.search("更换|改|重新|再跑", question):
+    if re.search(r"上次|刚才|这次", question) or ORDINAL.search(question):
         return True
-    if re.search(r"\d{6}|近.+年|\d{4}-|\d+/\d+|改|换|重新|回测|增加|比较|加入|调整|再做", question):
+    if re.search(r"\d{6}|近.+年|\d{4}-|\d+/\d+|改|换|回测|比较", question):
         return False
-    return bool(re.search(r"哪天|哪一天|何时|什么时候|为什么|解释|如何理解|多少|上次|刚才|结论|依据", question))
+    return bool(re.search(r"哪天|哪一天|何时|什么时候|为什么|解释|如何理解|多少|刚才|结论|依据", question))
+
+
+def _references(question: str) -> list[int]:
+    """Parse explicit study numbers in order, without counting follow-ups.
+
+    Args:
+        question: The current message in one conversation.
+
+    Returns:
+        Distinct one-based study numbers, or an empty list for implicit selection.
+    """
+    numbers = []
+    for token in ORDINAL.findall(question):
+        token = token.replace("两", "二")
+        numbers.append(int(token) if token.isdigit() else "一二三四五六七八九十".index(token) + 1)
+    return list(dict.fromkeys(numbers))
+
+
+def _is_summary(question: str) -> bool:
+    """Recognize a request to synthesize past evidence without executing new experiments."""
+    intent = re.search(r"(?:最终|完整|综合|正式|汇总|总结|撰写|整理|生成|输出|写一份).{0,12}报告", question)
+    history = re.search(r"本对话|上述|以上|此前|前面|刚才|这几|两[轮次]|所有结果|上面|前[两三四五]轮", question)
+    if NEW_EXPERIMENT.search(question) and not re.search("不(?:要|用|再|必)?重新", question):
+        return False
+    if intent and (history or ORDINAL.search(question)):
+        return True
+    if re.search(r"\d{6}|\d{4}-\d{2}|回测.{0,12}策略|训练模型|定制", question):
+        return False
+    return bool(intent or (history and re.search("汇总|总结|综合|对比|比较", question)))
 
 
 def _answer(
@@ -65,14 +100,22 @@ def _answer(
     """
     context = ArtifactContext(workspace, prior["artifacts"])
     lines = [f"根据本对话的研究 `{prior['run_id'][:8]}`", ""]
-    if "回撤" in question:
+    if "回撤" in question and not re.search("为什么|原因|波动|如何|解释|差异|风险贡献", question):
         for task in prior["tasks"]:
             for result in task["results"]:
+                if result["tool"] in {"transaction_cost_test", "stress_test", "parameter_sensitivity"}:
+                    if not re.search("成本|压力|敏感|倍", question):
+                        continue
                 label = f"{task['industry']} · " if task.get("industry") else ""
                 for ref in result["artifacts"]:
                     if ref["type"] in {"equity_curve", "comparison_equity"}:
                         table = context.read_table(ref["id"]).set_index("date")
                         title = label + result["summary"].split(" · ")[0]
+                        if "样本外" in question and "segment" in table:
+                            table = table.loc[table["segment"] == "OOS"]
+                            title += " · 样本外"
+                        elif "样本外" in question and result["tool"] != "evaluate_allocation":
+                            continue
                         lines.extend(_drawdowns(table, title))
         if len(lines) > 2:
             return "\n".join(lines)
@@ -105,10 +148,17 @@ def _drawdowns(table: pd.DataFrame, title: str) -> list[str]:
     columns = ["equity"] if "equity" in table else list(table)
     for name in columns:
         curve = table[name]
+        if name == "equity" and "strategy_return" in table:
+            curve = (1 + table["strategy_return"]).cumprod()
+        if curve.empty:
+            continue
         drawdown = curve / curve.cummax().clip(lower=1) - 1
         day = drawdown.idxmin().date()
         label = title if name == "equity" else f"{title} · {name}"
-        lines.append(f"- {label}，最大回撤为 **{drawdown.min():.2%}**，首次出现在 {day}。")
+        lines.append(
+            f"- {label}，累计收益 **{curve.iloc[-1] - 1:.2%}**，"
+            f"最大回撤为 **{drawdown.min():.2%}**，首次出现在 {day}。"
+        )
     return lines
 
 
@@ -145,13 +195,26 @@ class ResearchAgent:
             item for item in messages[:-2]
             if item.get("status") == "succeeded" and item.get("design")
         ]
-        reviewed = studies[-1] if studies else None
-        if reference := re.search(r"第([一二两三四五六七八九]|\d+)次(?:研究|实验|回测)?", question):
-            number = reference[1].replace("两", "二")
-            index = int(number) if number.isdigit() else "一二三四五六七八九".index(number) + 1
-            if not 1 <= index <= len(studies):
-                return f"本对话目前有 {len(studies)} 次已通过审查的研究，请核对序号。"
-            reviewed = studies[index - 1]
+        references = _references(question)
+        if any(number < 1 or number > len(studies) for number in references):
+            return f"本对话目前有 {len(studies)} 次已通过审查的研究，请核对序号。"
+        latest = references[0] - 1 if references else -1
+        reviewed = studies[latest] if studies else None
+        if _is_summary(question) or (len(references) > 1 and not NEW_EXPERIMENT.search(question)):
+            if not studies:
+                return "本对话还没有可汇总的研究。请先给出研究问题和样本范围。"
+            selected = references or list(range(1, len(studies) + 1))
+            questions = {item["run_id"]: item["content"] for item in messages if item["role"] == "user"}
+            sources = {}
+            for number in selected:
+                study = studies[number - 1]
+                sources[number] = {**study, "question": questions[study["run_id"]]}
+            return self._final_report(
+                conversation_id,
+                reply,
+                sources,
+                question,
+            )
         if _followup(question):
             if not reviewed:
                 return "本对话还没有可核对的研究。请先给出标的、区间和研究问题。"
@@ -165,14 +228,11 @@ class ResearchAgent:
         if question.strip(" ！。？!?.") in {"你好", "帮助", "你能做什么", "hi", "hello"}:
             return "可以研究行情、策略、因子、组合风险和事件。试试 **回测贵州茅台近三年的双均线策略**。"
 
-        previous = next((
-            item["design"] for item in reversed(messages[:-2])
-            if item.get("design") and item.get("status") != "cancelled"
-        ), {})
+        previous = reviewed["design"] if reviewed else {}
+        if not references and re.search("重试|再试一次", question) and len(messages) >= 4:
+            previous = messages[-3].get("design", previous)
         if len(messages) >= 4 and messages[-3].get("clarification"):
             question = f"{messages[-3]['clarification']}\n{question}"[-4000:]
-        if reference and reviewed:
-            previous = reviewed["design"]
         try:
             design, source = self.planner.plan(question, previous)
         except ValueError as error:
@@ -184,6 +244,39 @@ class ResearchAgent:
             raise
         reply.update(design=design.model_dump(), planner=source)
         return self._study(conversation_id, reply, StudyInput(design, question, reviewed))
+
+
+    def _final_report(
+        self,
+        conversation_id: str,
+        reply: dict,
+        sources: dict[int, dict],
+        question: str,
+    ) -> str:
+        """Verify all selected evidence before publishing an immutable Markdown report.
+
+        Args:
+            conversation_id: Current conversation with an active exchange.
+            reply: In-progress response receiving source IDs and a file grant.
+            sources: Only previously reviewed studies from this conversation.
+            question: Current request for a synthesis.
+
+        Returns:
+            The same text displayed in the UI and saved as a downloadable file.
+        """
+        reply["source_runs"] = [study["run_id"] for study in sources.values()]
+        reply["content"] = f"正在核对 {len(sources)} 次研究的证据并撰写报告…"
+        self.store.save(conversation_id, reply)
+        refs = [ref for study in sources.values() for ref in study["artifacts"]]
+        context = ArtifactContext(self.workspace, refs, run_id=reply["run_id"])
+        for digest in dict.fromkeys(ref["id"] for ref in refs):
+            context.read_file(digest)
+        reply["review"].append(f"已复核 {len(sources)} 次研究的文件完整性，仅使用本对话已通过审查的结果。")
+        content = self.reporter.combine(question, sources)
+        if self.store.cancelled(conversation_id):
+            raise CancelledError
+        reply["artifacts"].append(context.save_artifact("final_report", content.encode(), "md"))
+        return content
 
 
     def _study(self, conversation_id: str, reply: dict, study: StudyInput) -> str:
@@ -223,7 +316,7 @@ class ResearchAgent:
                 raise ValueError(f"{task['goal']}。{detail}")
             reply["content"] = "正在审查数据、计算与方法…"
             checkpoint()
-            context = ArtifactContext(self.workspace, reply["artifacts"])
+            context = ArtifactContext(self.workspace, reply["artifacts"], run_id=reply["run_id"])
             decision = self.reviewer.review(question, reply, context)
             reply["review"].append(decision.note)
             if cancelled():
@@ -282,6 +375,28 @@ class ChatService:
             Available conversation labels, newest first.
         """
         return self.store.history()
+
+
+    def delete(
+        self,
+        conversation_id: str,
+        *,
+        expected_updated_at: str | None = None,
+    ) -> int:
+        """Delete one inactive conversation and its exclusively owned files.
+
+        Args:
+            conversation_id: Existing conversation identifier.
+            expected_updated_at: Optional timestamp of the user's confirmed version.
+
+        Returns:
+            Number of physical files removed, excluding shared and absent files.
+        """
+        return self.store.delete(
+            conversation_id,
+            self.workspace.objects,
+            expected_updated_at=expected_updated_at,
+        )
 
 
     def cancel(self, conversation_id: str) -> None:

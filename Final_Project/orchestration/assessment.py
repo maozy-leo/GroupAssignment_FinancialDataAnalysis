@@ -15,7 +15,7 @@ from workspace.artifacts import ArtifactContext
 
 from .design import Scope
 from .model import Model
-from .report_tables import render_sections
+from .report_tables import comparison_overview, render_sections
 from .validation import check_allocation, check_did, check_event, check_factors, check_prediction
 
 
@@ -368,6 +368,76 @@ class ReportAgent:
         self.model = model
 
 
+    def combine(self, question: str, studies: dict[int, dict]) -> str:
+        """Assemble a source-bound final report from this thread's checked studies.
+
+        Args:
+            question: User's instructions for synthesizing existing results.
+            studies: Reviewed exchanges keyed by one-based study number.
+
+        Returns:
+            Markdown with comparable metrics, source IDs and separate experiment details.
+        """
+        evidence = {number: summaries(study["tasks"]) for number, study in studies.items()}
+        overview = comparison_overview(evidence)
+        # Keep inference bounded while the local tables retain all source evidence.
+        context = {
+            "question": question,
+            "comparison": "\n".join(overview)[:8000],
+            "studies": [
+                {
+                    "number": number,
+                    "question": study.get("question", "")[:1000],
+                    "scope": study["design"]["scope"],
+                    "evidence": [
+                        item for item in evidence[number]
+                        if item["tool"] not in {"prepare_dataset", "inspect_dataset"}
+                    ][:8],
+                }
+                for number, study in list(studies.items())[:6]
+            ],
+        }
+        interpretation = self.model.decide(
+            "Report",
+            "综合已通过审查的研究，用中文写一段简短的结论摘要，回应问题，指出结果差异、"
+            "稳健性和局限。严格按各研究的实际条件解释，区分样本内外和毛收益、费后收益。"
+            "只作定性比较，限一百五十个汉字以内。用中文概述。不使用阿拉伯数字、"
+            "证券代码、英文缩写、链接或交易建议。等权不保证风险均匀，不能把模拟干预解释为因果关系。",
+            context,
+            Commentary,
+        )
+        lines = ["## 最终研究报告", "", f"本对话共引用 **{len(studies)} 次**已审查的研究。", ""]
+        if interpretation:
+            # F1 is a metric name. Keep independent qualitative sentences when
+            # another sentence contains a number that has not been verified.
+            sentences = re.split(r"(?<=[。！？])", interpretation.text.strip())
+            safe = [
+                part.strip() for part in sentences
+                if not re.search(r"[0-9<>\[\]]|https?://", part.replace("F1", ""))
+            ]
+            if any(safe):
+                lines.extend(["".join(safe), ""])
+        lines.extend(overview)
+        warnings = {}
+        for number, study in studies.items():
+            scope = Scope.model_validate(study["design"]["scope"])
+            lines.extend([f"## 研究 {number} · `{study['run_id'][:8]}`", ""])
+            if prompt := study.get("question"):
+                escaped = re.sub(r"([\\`*_{}\[\]()<>#!|$])", r"\\\1", " ".join(prompt.split()))
+                lines.extend([f"> {escaped}", ""])
+            lines.extend(self._results(scope, study, evidence[number]))
+            for item in evidence[number]:
+                for warning in item["warnings"]:
+                    warnings.setdefault(warning, []).append(number)
+        if warnings:
+            lines.extend(["### 口径与局限", ""])
+            for note, sources in warnings.items():
+                labels = "、".join(map(str, dict.fromkeys(sources)))
+                lines.append(f"- 研究 {labels}　{note}")
+        lines.extend(["", "所有表格均取自本对话已审查的实验。不同样本、区间和交易假设的结果应分别解读。"])
+        return "\n".join(lines)
+
+
     def write(self, question: str, scope: Scope, reply: dict) -> str:
         """Render only reviewed evidence from the current study.
 
@@ -391,6 +461,30 @@ class ReportAgent:
         lines = ["## 研究结果", ""]
         if commentary and not re.search(r"[0-9<>\[\]]", commentary.text):
             lines.extend([commentary.text, ""])
+        lines.extend(self._results(scope, reply, evidence))
+        warnings = dict.fromkeys(note for item in evidence for note in item["warnings"])
+        if warnings:
+            lines.extend(["### 口径与局限", ""])
+            for note in warnings:
+                note = note.replace("ic_nw_t", "IC 均值 t 值").replace("spread", "高低组收益差")
+                lines.append(f"- {note}")
+        lines.extend(["", "结论仅适用于本次样本和模型假设。历史结果不能保证未来表现。"])
+        return "\n".join(lines)
+
+
+    @staticmethod
+    def _results(scope: Scope, reply: dict, evidence: list[dict]) -> list[str]:
+        """Render one study independently, even when task IDs recur across runs.
+
+        Args:
+            scope: Verified sample and assumptions.
+            reply: Study with the original tasks.
+            evidence: Tool summaries from this study only.
+
+        Returns:
+            Sample definition, execution settings, tables and supporting citations.
+        """
+        lines: list[str] = []
         if any(task["objective"] != "coverage" for task in reply["tasks"]):
             market = "、".join(scope.universe) or "全市场"
             if scope.industries:
@@ -416,11 +510,4 @@ class ReportAgent:
             ])
 
         lines.extend(render_sections(reply["tasks"]))
-        warnings = dict.fromkeys(note for item in evidence for note in item["warnings"])
-        if warnings:
-            lines.extend(["### 口径与局限", ""])
-            for note in warnings:
-                note = note.replace("ic_nw_t", "IC 均值 t 值").replace("spread", "高低组收益差")
-                lines.append(f"- {note}")
-        lines.extend(["", "结论仅适用于本次样本和模型假设。历史结果不能保证未来表现。"])
-        return "\n".join(lines)
+        return lines

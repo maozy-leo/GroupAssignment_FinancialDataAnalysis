@@ -5,6 +5,26 @@
   document.addEventListener("click", (event) => {
     const toggle = byId("chat-toggle");
     if (!toggle) return;
+    const dialog = byId("chat-delete-dialog");
+    const remove = event.target.closest("#chat-history button.chat-delete");
+    if (remove && !remove.disabled) {
+      // Freeze the selected row while background tasks may reorder the history.
+      const { conversation, updated } = remove.dataset;
+      window.dash_clientside.set_props("chat-delete-target", {
+        data: { id: conversation, updated_at: updated },
+      });
+      byId("chat-delete-title").textContent = remove.closest(".chat-entry").querySelector("strong").textContent;
+      dialog.showModal();
+      return;
+    }
+    if (dialog?.open) {
+      if (event.target.id === "chat-delete-cancel") dialog.close();
+      if (event.target.id === "chat-delete-confirm") {
+        dialog.close();
+        toggle.setAttribute("aria-expanded", "false");
+      }
+      return;
+    }
     const isOpen = toggle.getAttribute("aria-expanded") === "true";
     if (toggle.contains(event.target) || isOpen) {
       toggle.setAttribute("aria-expanded", String(!isOpen));
@@ -22,6 +42,7 @@
   });
 
   document.addEventListener("keydown", (event) => {
+    if (byId("chat-delete-dialog")?.open) return;
     if (event.key === "Escape") {
       byId("chat-toggle")?.setAttribute("aria-expanded", "false");
     }

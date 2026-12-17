@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+from contextlib import closing
 from pathlib import Path
 import re
+import sqlite3
 from uuid import uuid4
 
 import duckdb
@@ -13,7 +15,7 @@ import pandas as pd
 from . import Workspace
 
 
-FORMATS = {"parquet", "png", "csv", "json", "txt", "py"}
+FORMATS = {"parquet", "png", "csv", "json", "md", "txt", "py"}
 
 
 def _digest(path: Path) -> str:
@@ -21,25 +23,76 @@ def _digest(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def object_name(digest: str, extension: str) -> str:
+    """Build a single content-addressed filename from untrusted metadata.
+
+    Args:
+        digest: Lowercase SHA-256 hexadecimal identifier.
+        extension: Registered output format without the dot.
+
+    Returns:
+        A filename with no path components.
+    """
+    if not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest):
+        raise ValueError("无效的研究产物编号")
+    if not isinstance(extension, str) or extension not in FORMATS:
+        raise ValueError("不支持该产物格式")
+    return f"{digest}.{extension}"
+
+
 class ArtifactContext:
     """Resolve only explicitly granted references and outputs of the current task."""
 
-    def __init__(self, workspace: Workspace, refs: list[dict]) -> None:
+    def __init__(
+        self,
+        workspace: Workspace,
+        refs: list[dict],
+        run_id: str | None = None,
+    ) -> None:
         self.workspace = workspace
+        self.run_id = run_id
         self.refs = {ref["id"]: ref for ref in refs}
 
 
     def _checked_path(self, artifact_id: str) -> Path:
         reference = self.refs.get(artifact_id)
-        if not reference or not re.fullmatch("[a-f0-9]{64}", artifact_id):
+        if not reference:
             raise ValueError("没有对应的研究产物或超出当前任务权限")
-        extension = reference["format"]
-        if extension not in FORMATS:
-            raise ValueError("不支持该产物格式")
-        path = self.workspace.objects / f"{artifact_id}.{extension}"
+        path = self.workspace.objects / object_name(artifact_id, reference["format"])
         if path.is_symlink() or not path.is_file() or _digest(path) != artifact_id:
             raise ValueError("研究产物不存在或完整性校验失败")
         return path
+
+
+    def _publish(
+        self,
+        temporary: Path,
+        digest: str,
+        extension: str,
+    ) -> None:
+        """Register ownership before a concurrent deletion can see the file.
+
+        Args:
+            temporary: Complete, unpublished file in the object directory.
+            digest: SHA-256 of its contents.
+            extension: Registered file format.
+
+        Returns:
+            None. Run-scoped writes share the deletion transaction's SQLite lock.
+        """
+        destination = self.workspace.objects / object_name(digest, extension)
+        if self.run_id is None:
+            temporary.replace(destination)
+            return
+
+        # Results can be cancelled or fail before their next reply checkpoint.
+        with closing(sqlite3.connect(self.workspace.database, timeout=10)) as connection, connection:
+            connection.execute("PRAGMA foreign_keys = ON")
+            connection.execute(
+                "INSERT OR IGNORE INTO exchange_objects VALUES (?, ?, ?)",
+                (self.run_id, digest, extension),
+            )
+            temporary.replace(destination)
 
 
     def read_file(self, artifact_id: str) -> tuple[bytes, str]:
@@ -86,7 +139,7 @@ class ArtifactContext:
             with duckdb.connect() as connection:
                 connection.from_df(frame).write_parquet(str(temporary))
             digest = _digest(temporary)
-            temporary.replace(self.workspace.objects / f"{digest}.parquet")
+            self._publish(temporary, digest, "parquet")
         finally:
             temporary.unlink(missing_ok=True)
 
@@ -131,7 +184,7 @@ class ArtifactContext:
         temporary = self.workspace.objects / f"{uuid4().hex}.part"
         try:
             temporary.write_bytes(content)
-            temporary.replace(self.workspace.objects / f"{digest}.{extension}")
+            self._publish(temporary, digest, extension)
         finally:
             temporary.unlink(missing_ok=True)
         reference = {"id": digest, "type": name, "format": extension}

@@ -51,12 +51,18 @@ class ChatUITests(TestCase):
         self.client = self.app.server.test_client()
 
 
-    def _invoke(self, trigger: str, values: dict) -> dict:
+    def _invoke(
+        self,
+        trigger: str,
+        values: dict,
+        expected_status: int = 200,
+    ) -> dict:
         """Send a Dash event to the matching UI callback.
 
         Args:
             trigger: Input component and property that changed.
             values: Current values by component ID.
+            expected_status: Expected Dash HTTP code, including 204 on prevention.
 
         Returns:
             Component property updates as JSON.
@@ -81,7 +87,9 @@ class ChatUITests(TestCase):
                 {**field, "value": values.get(field["id"])} for field in spec[group]
             ]
         response = self.client.post("/_dash-update-component", json=payload)
-        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.status_code, expected_status, response.data)
+        if expected_status == 204:
+            return {}
         return response.get_json()["response"]
 
 
@@ -201,6 +209,99 @@ class ChatUITests(TestCase):
         dashboard = create_app(Path("another.duckdb"))
         self.assertFalse(any("chat-" in name for name in dashboard.callback_map))
         self.assertNotIn("_serve_artifact", dashboard.server.view_functions)
+
+
+    def test_deletion_needs_confirmation_and_a_finished_target(self) -> None:
+        """Opening or cancelling a modal cannot submit the destructive callback."""
+        self.service.history.return_value = [THREAD]
+        page = chat_page({}, "2026-12-16")
+        self.assertIn("共享文件会保留", str(page))
+        self.assertIn("chat-delete-cancel", str(page))
+        button = page[-1]["chat-history"].children[0].children[1]
+        self.assertTrue(button.disabled)
+        trigger = "chat-delete-confirm.n_clicks"
+        values = {"chat-delete-target": THREAD}
+        self._invoke(trigger, values, expected_status=204)
+        values["chat-delete-confirm"] = 1
+        for target in (None, {"id": "../invalid"}, {"id": THREAD["id"]}):
+            denied = self._invoke(trigger, {**values, "chat-delete-target": target})
+            self.assertNotIn("route", denied)
+            self.assertIn("alert", str(denied["chat-delete-feedback"]))
+        self.service.delete.assert_not_called()
+        self.service.delete.side_effect = ValueError("对话已更新，请刷新后重试。")
+        blocked = self._invoke(trigger, values)
+        self.assertIn("对话已更新", str(blocked["chat-delete-feedback"]))
+        self.service.delete.assert_called_once_with(
+            THREAD["id"],
+            expected_updated_at=THREAD["updated_at"],
+        )
+
+
+    def test_deletion_preserves_other_chats_and_resets_the_active_route(self) -> None:
+        """Refresh just the list for a different chat and navigate for this chat."""
+        selected = {**THREAD, "status": "succeeded"}
+        other = {**selected, "id": "thread_2"}
+        self.service.history.return_value = [other, selected]
+        self.service.delete.return_value = 2
+        trigger = "chat-delete-confirm.n_clicks"
+        values = {
+            "chat-delete-confirm": 1,
+            "chat-delete-target": other,
+            "chat-current": selected["id"],
+        }
+        response = self._invoke(trigger, values)
+        self.service.delete.assert_called_once_with(
+            other["id"],
+            expected_updated_at=other["updated_at"],
+        )
+        self.assertNotIn("route", response)
+        self.assertIn("2 个专属文件", str(response["chat-delete-feedback"]))
+        self.service.history.return_value = [selected]
+        refreshed = self._invoke("chat-revision.data", {
+            "chat-current": selected["id"],
+            "chat-revision": response["chat-revision"]["data"],
+            "chat-rendered": selected["updated_at"],
+        })
+        self.assertNotIn(other["id"], str(refreshed["chat-history"]))
+        self.assertNotIn("chat-thread", refreshed)
+        self.assertNotIn("chat-question", refreshed)
+        self.service.get.assert_not_called()
+
+        values["chat-delete-target"] = selected
+        self.service.delete.side_effect = ValueError("研究进行中")
+        failed = self._invoke(trigger, values)
+        self.assertNotIn("route", failed)
+        self.assertIn("研究进行中", str(failed["chat-delete-feedback"]))
+        self.service.delete.side_effect = None
+        deleted = self._invoke(trigger, values)
+        self.assertEqual(deleted["route"]["search"], "?view=research")
+        self.service.delete.assert_called_with(
+            selected["id"],
+            expected_updated_at=selected["updated_at"],
+        )
+
+
+    def test_final_report_has_a_direct_scoped_markdown_download(self) -> None:
+        """The final report is visible without opening a disclosure or rendering HTML."""
+        report = {"id": "report_1", "type": "final_report", "format": "md"}
+        reply = {**REPLY, "artifacts": [report]}
+        self.service.get.return_value = {
+            **THREAD,
+            "status": "succeeded",
+            "messages": [QUESTION, reply],
+        }
+        page = chat_page({"conversation": THREAD["id"]}, "2026-12-16")
+        self.assertIn("下载完整报告", str(page))
+        self.assertNotIn("下载研究文件", str(page))
+        url = "/research/artifacts/thread_1/report_1"
+        self.assertIn(url, str(page))
+        self.service.artifact.return_value = ("# 最终报告".encode(), "md")
+        response = self.client.get(url)
+        self.service.artifact.assert_called_once_with(THREAD["id"], report["id"])
+        self.assertEqual(response.mimetype, "text/markdown")
+        self.assertEqual(response.get_data(as_text=True), "# 最终报告")
+        self.assertIn("attachment", response.headers["Content-Disposition"])
+        self.assertIn("research-report-report_1.md", response.headers["Content-Disposition"])
 
 
     def test_artifacts_are_authorized_typed_and_not_cached(self) -> None:

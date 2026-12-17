@@ -90,26 +90,31 @@ def _check_folds(
         _check_scores(testing, fold._asdict())
 
 
-def verify_predictions(reply: dict, context: ArtifactContext) -> list[dict]:
-    """Verify one shared sample, three horizons and one evaluation per artifact.
+def verify_predictions(
+    reply: dict,
+    context: ArtifactContext,
+    horizons: tuple[int, ...] = (1, 5, 10),
+) -> list[dict]:
+    """Verify one shared sample, requested horizons and one evaluation per artifact.
 
     Args:
         reply: Reviewed live prediction exchange from ChatService.
         context: Read permissions for the current exchange's artifacts.
+        horizons: Expected forecast horizons in exchange sessions.
 
     Returns:
-        Three training metric records in increasing horizon order.
+        Training metric records in increasing horizon order.
     """
     results = [item for task in reply["tasks"] for item in task["results"]]
     trains = [item for item in results if item["tool"] == "train_predictor"]
     evaluations = [item for item in results if item["tool"] == "evaluate_predictor"]
-    if len(trains) != 3 or len(evaluations) != 3:
-        raise AssertionError("三个期限各应有一次训练和复核")
+    if not horizons or len(trains) != len(horizons) or len(evaluations) != len(horizons):
+        raise AssertionError("每个期限应有一次训练和复核")
     if any(item["status"] != "success" for item in trains + evaluations):
         raise AssertionError("预测或复核未成功")
     datasets = {item["provenance"]["dataset_id"] for item in trains}
     if len(datasets) != 1:
-        raise AssertionError("三个期限未使用同一冻结行情")
+        raise AssertionError("不同期限未使用同一冻结行情")
     prices = context.read_table(datasets.pop()).set_index("date").sort_index()
     if set(prices["symbol"]) != {"600519.SH"} or not prices.index.is_unique:
         raise AssertionError("预测样本必须为 600519.SH 唯一日行情")
@@ -144,6 +149,6 @@ def verify_predictions(reply: dict, context: ArtifactContext) -> list[dict]:
         output.append({"horizon": horizon, **train["metrics"]})
 
     output.sort(key=lambda row: row["horizon"])
-    if [row["horizon"] for row in output] != [1, 5, 10]:
-        raise AssertionError("预测期限应依次为 1、5、10 个交易日")
+    if [row["horizon"] for row in output] != sorted(horizons):
+        raise AssertionError(f"预测期限应为 {sorted(horizons)} 个交易日")
     return output

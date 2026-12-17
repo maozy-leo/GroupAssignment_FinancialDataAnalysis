@@ -521,3 +521,86 @@ def render_sections(tasks: list[dict]) -> list[str]:
         renderer = renderers.get(key[0])
         lines.extend(renderer(items) if renderer else _result_lines(items[0]))
     return [*lines, "### 证据引用", "", *citations, ""]
+
+
+def comparison_overview(evidence: dict[int, list[dict]]) -> list[str]:
+    """Compare key results without pooling different studies or task identifiers.
+
+    Args:
+        evidence: Successful tool summaries keyed by within-conversation study number.
+
+    Returns:
+        Markdown tables grouped by measurement type and labeled by source study.
+    """
+    allocations = []
+    predictions = []
+    forecast_runs: dict[tuple, list[dict]] = {}
+    differences = []
+    strategies = []
+    for number, items in evidence.items():
+        label = f"研究 {number}"
+        for item in items:
+            metrics = item["metrics"]
+            params = item["parameters"]
+            tool = item["tool"]
+            if tool == "evaluate_allocation":
+                keys = ("total_return", "ann_vol", "max_drawdown")
+                for prefix, name in (("min_variance_", "最小方差"), ("equal_weight_", "等权")):
+                    cap = f'{params["max_weight"]:.0%}' if prefix == "min_variance_" else "—"
+                    allocations.append([
+                        label, name, cap, item["oos_start"], *_cells(metrics, keys, prefix),
+                    ])
+            elif tool == "train_predictor":
+                delta = metrics["accuracy"] - metrics["baseline_accuracy"]
+                sample = (item.get("dataset_id"), params["horizon"])
+                forecast_runs.setdefault(sample, []).append(metrics)
+                predictions.append([
+                    label, f'{params["horizon"]} 日', *_cells(metrics, ("auc", "f1", "accuracy")),
+                    _measure("accuracy", metrics["baseline_accuracy"]), f"{delta * 100:+.2f}",
+                ])
+            elif tool == "estimate_did" and "did_hac_p_value" in metrics:
+                keys = ("did_hac_p_value", "pretrend_p_value", "placebo_p_value")
+                differences.append([
+                    label, params["intervention_date"], f'{metrics["did"] * 10000:+.3f}',
+                    *_cells(metrics, keys),
+                ])
+            elif tool in {"compare_strategies", "backtest_strategy", "evaluate_strategy"}:
+                keys = ("total_return", "max_drawdown", "ann_vol")
+                for key in metrics:
+                    if key != "total_return" and not re.fullmatch(
+                        r"(?:MA_\d+_\d+|Momentum_\d+|Buy_and_hold)_total_return", key
+                    ):
+                        continue
+                    prefix = key.removesuffix("total_return")
+                    signal = prefix.rstrip("_") or item.get("strategy_label", "策略")
+                    strategies.append([
+                        label, item["industry"] or "全样本", _label(signal),
+                        f'{params["execution"]["slippage"] * 10000:g}',
+                        *_cells(metrics, keys, prefix),
+                    ])
+
+    tables = [
+        ("样本外配置", ["来源", "组合", "上限", "样本外起点", "毛收益", "年化波动", "最大回撤"], allocations),
+        ("分类表现", ["来源", "期限", "AUC", "F1", "准确率", "多数类基准", "差值（百分点）"], predictions),
+        ("模拟干预", ["来源", "干预日", "DID（基点）", "HAC p 值", "前趋势 p 值", "安慰剂 p 值"], differences),
+        ("费后策略", ["来源", "样本", "策略", "滑点（基点）", "累计收益", "最大回撤", "年化波动"], strategies),
+    ]
+    lines = []
+    if predictions:
+        wins = sum(
+            metrics["accuracy"] > metrics["baseline_accuracy"]
+            for group in forecast_runs.values() for metrics in group
+        )
+        lines.extend([
+            f"在 {len(predictions)} 组样本外预测中，{wins} 组的准确率高于训练集多数类基准。"
+            "不同期限的标签可能重叠，重复评估同一数据不能当作独立验证。",
+            "",
+        ])
+        for (dataset, horizon), scores in forecast_runs.items():
+            if dataset and len(scores) > 1:
+                agreement = "一致" if all(row == scores[0] for row in scores) else "存在差异"
+                lines.extend([f"同一行情快照下，{horizon} 日预测的各次评分{agreement}。", ""])
+    for heading, headers, rows in tables:
+        if rows:
+            lines.extend([f"### {heading}", "", *_table(headers, rows)])
+    return lines
