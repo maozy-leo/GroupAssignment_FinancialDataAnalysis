@@ -19,6 +19,9 @@ from .artifacts import object_name
 def _alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)
+    except PermissionError:
+        # The owner exists but belongs to a different execution context.
+        return True
     except ProcessLookupError:
         return False
     return True

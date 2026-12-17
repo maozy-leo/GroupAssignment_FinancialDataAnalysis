@@ -15,6 +15,7 @@ from dash.exceptions import PreventUpdate
 
 from .chat import chat_page, register_chat
 from .heatmaps import register_maps
+from .model_settings import model_settings
 from .runtime import DATABASE, DataCenter, SyncInProgress
 from .views import (
     PAGES,
@@ -29,8 +30,18 @@ from .views import (
 )
 
 
-def layout() -> html.Div:
-    """Create the persistent shell, route state and sync status polling interval."""
+BRAND = "quant lab"
+
+
+def layout(research_enabled: bool = True) -> html.Div:
+    """Create the persistent shell shared across all pages.
+
+    Args:
+        research_enabled: Whether this database supports the research workspace.
+
+    Returns:
+        Application layout with controls outside the replaceable page.
+    """
     return html.Div([
         dcc.Location(id="route", refresh="callback-nav"),
         dcc.Store(id="generation", data=0),
@@ -38,16 +49,19 @@ def layout() -> html.Div:
         dcc.Interval(id="sync-poll", interval=2000),
         html.Header(html.Div([
             html.Div([
-                html.Span([html.I(), html.I(), html.I()], className="mark", **{"aria-hidden": True}),
-                html.Span("行情数据中心"),
-            ], className="brand"),
+                html.Img(src="/assets/quant.svg", className="mark", alt=""),
+                html.Span(["quant ", html.B("lab")]),
+            ], className="brand", title=BRAND),
             html.Nav(id="navigation", **{"aria-label": "页面导航"}),
-            html.Button(
-                "同步当日数据",
-                id="sync",
-                className="sync-button",
-                n_clicks=0,
-            ),
+            html.Div([
+                model_settings() if research_enabled else None,
+                html.Button(
+                    "同步当日数据",
+                    id="sync",
+                    className="sync-button",
+                    n_clicks=0,
+                ),
+            ], className="top-actions"),
         ], className="top-inner"), className="topbar"),
         html.Main([
             html.Div(id="sync-message", role="status"),
@@ -144,15 +158,20 @@ def create_app(database: Path = DATABASE) -> Dash:
     center = DataCenter(database)
     app = Dash(
         __name__,
-        title="行情数据中心",
+        title=BRAND,
         update_title=None,
         suppress_callback_exceptions=True,
     )
-    app.layout = layout()
+    app.index_string = app.index_string.replace(
+        "{%favicon%}",
+        '<link rel="icon" type="image/svg+xml" href="/assets/quant.svg">',
+    )
+    research_enabled = center.database == DATABASE.resolve()
+    app.layout = layout(research_enabled)
     register_maps(app, center)
     # Research always reads the project database. A separate market dashboard
     # must not expose its research callbacks or conversation artifacts.
-    if center.database == DATABASE.resolve():
+    if research_enabled:
         register_chat(app, center)
 
     @app.callback(

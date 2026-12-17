@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import math
 import re
 
 
 LABELS = {
     "total_return": "累计收益",
+    "min_variance": "最小方差",
+    "equal_weight": "等权",
     "annual_return": "年化收益",
     "ann_vol": "年化波动率",
     "max_drawdown": "最大回撤",
@@ -149,6 +152,29 @@ def _label(key: str) -> str:
     return key
 
 
+def metric_text(item: dict, key: str) -> str:
+    """Format one observed result for a headline or follow-up citation.
+
+    Args:
+        item: Reviewed tool summary with metrics and method details.
+        key: Existing non-null metric key.
+
+    Returns:
+        A labeled value in the same units as the underlying report.
+    """
+    value = item["metrics"][key]
+    if item["tool"] == "execute_python":
+        return f"{key} {value}"
+
+    labels = [item.get("industry")]
+    if strategy := item.get("strategy_label"):
+        labels.append(_label(strategy))
+    if horizon := item.get("parameters", {}).get("horizon"):
+        labels.append(f"{horizon} 日")
+    labels.append(f"{_label(key)} {_measure(key, value)}")
+    return " · ".join(label for label in labels if label)
+
+
 def _table(headers: list[str], rows: list[list[str]]) -> list[str]:
     """Build a Markdown table with right-aligned numeric columns.
 
@@ -233,6 +259,8 @@ def _prediction_table(items: list[dict]) -> list[str]:
     }
     rows = []
     verified = []
+    boundaries = []
+    comparisons = []
     keys = (
         "n_folds", "n_samples", "auc", "f1", "baseline_f1",
         "accuracy", "baseline_accuracy", "latest_proba_up",
@@ -242,12 +270,25 @@ def _prediction_table(items: list[dict]) -> list[str]:
         params = source["parameters"]
         horizon = params.get("horizon", source.get("horizon"))
         label = f"{horizon} 日" if horizon else "未标期限"
+        for fold in source.get("fold_boundaries", []):
+            boundaries.append([
+                label, str(fold["fold"]), fold["train_start"], fold["train_end"],
+                fold["label_end"], fold["test_start"], fold["test_end"], str(fold["purged"]),
+            ])
         if item["tool"] == "evaluate_predictor":
             original = trained.get(params["artifact_id"])
             if original and item["metrics"].items() <= original["metrics"].items():
                 verified.append(label)
                 continue
             label += "复核"
+        scores = item["metrics"]
+        if all(scores.get(key) is not None for key in ("auc", "accuracy", "baseline_accuracy")):
+            auc_gap = scores["auc"] - 0.5
+            accuracy_gap = scores["accuracy"] - scores["baseline_accuracy"]
+            comparisons.append(
+                f"- {label}的 AUC 与 0.5 之差为 {auc_gap:+.4f}，"
+                f"准确率与训练集多数类基准之差为 {accuracy_gap * 100:+.2f} 个百分点。"
+            )
         rows.append([label, *_cells(item["metrics"], keys)])
 
     headers = ["期限", "折数", "样本数", "AUC", "F1", "基准 F1", "准确率", "基准准确率", "最新上涨概率"]
@@ -261,6 +302,17 @@ def _prediction_table(items: list[dict]) -> list[str]:
     ]
     if verified:
         lines.extend([f"{'、'.join(verified)}的样本外指标均已从预测明细复算，结果一致。", ""])
+    if comparisons:
+        lines.extend([*comparisons, ""])
+    if boundaries:
+        fields = ["期限", "折", "训练起日", "训练末日", "标签兑现末日", "测试起日", "测试末日", "剔除数"]
+        lines.extend([
+            "#### 逐折时间边界",
+            "",
+            "每折只保留标签在测试起日前已兑现的训练样本。剔除数为未满足此条件的候选样本数。",
+            "",
+            *_table(fields, boundaries),
+        ])
     return lines
 
 
@@ -414,22 +466,35 @@ def _cost_table(items: list[dict]) -> list[str]:
         One row per strategy with the highest-minus-lowest cost return difference.
     """
     levels = sorted(items[0]["provenance"]["parameters"]["cost_multipliers"])
-    headers = ["样本", "策略", *(f"{level:g} 倍" for level in levels), "收益变化（百分点）"]
+    headers = ["样本", "策略", *(f"{level:g} 倍" for level in levels), "收益变化", "回撤变化"]
     rows = []
+    changes: dict[str, list[tuple[float, str]]] = {"累计收益": [], "最大回撤": []}
     for item in items:
         metrics = item["metrics"]
         row = [item["industry"] or "本样本", _label(item["provenance"]["strategy_label"])]
         for level in levels:
             values = _cells(metrics, ("total_return", "max_drawdown"), f"cost_{level}x_")
             row.append(" / ".join(values))
-        delta = metrics[f"cost_{levels[-1]}x_total_return"] - metrics[f"cost_{levels[0]}x_total_return"]
-        rows.append([*row, f"{delta * 100:+.2f}"])
+        for key, observations in zip(("total_return", "max_drawdown"), changes.values()):
+            delta = metrics[f"cost_{levels[-1]}x_{key}"] - metrics[f"cost_{levels[0]}x_{key}"]
+            observations.append((delta, f"{row[0]} · {row[1]}"))
+            row.append(f"{delta * 100:+.2f}")
+        rows.append(row)
+    findings = []
+    for label, observations in changes.items():
+        if len(observations) < 2:
+            continue
+        largest = max(abs(change) for change, _ in observations)
+        leaders = "、".join(name for change, name in observations if abs(change) == largest)
+        findings.append(f"{label}变化幅度最大的是 **{leaders}**（{largest * 100:.2f} 个百分点）。")
     return [
         "### 交易成本冲击",
         "",
-        f"各档列示 **累计收益 / 最大回撤**。收益变化按 {levels[-1]:g} 倍成本减 {levels[0]:g} 倍成本计算。",
+        f"各档列示 **累计收益 / 最大回撤**。变化按 {levels[-1]:g} 倍减 {levels[0]:g} 倍计算，单位为百分点。",
         "",
         *_table(headers, rows),
+        *findings,
+        "",
     ]
 
 
@@ -453,7 +518,10 @@ def _result_lines(item: dict) -> list[str]:
         return _did_tables(item)
 
     label = f"{item['industry']} · " if item["industry"] else ""
-    lines = [f"### {label}{item['summary']}", ""]
+    title = item["summary"]
+    if tool == "execute_python" and source.get("independent_verification", {}).get("status") == "passed":
+        title = "自定义研究结果（已通过独立复算）"
+    lines = [f"### {label}{title}", ""]
     if "excess_return" in metrics:
         spread = metrics["excess_return"] * 100
         relation = "高于" if spread > 0 else "低于"
@@ -464,8 +532,6 @@ def _result_lines(item: dict) -> list[str]:
     if metrics:
         rows = []
         for key, value in metrics.items():
-            if key == "cum_return" and "total_return" in metrics:
-                continue
             if tool == "execute_python":
                 rows.append([key, str(value)])
             else:
@@ -523,6 +589,52 @@ def render_sections(tasks: list[dict]) -> list[str]:
     return [*lines, "### 证据引用", "", *citations, ""]
 
 
+def allocation_comparison(evidence: dict[int | None, list[dict]]) -> list[str]:
+    """Compare each frozen allocation only with its own held-out control.
+
+    Args:
+        evidence: Reviewed summaries by study number, or None for a single run.
+
+    Returns:
+        Volatility directions and differences in percentage points, before tables.
+    """
+    lines: list[str] = []
+    for number, items in evidence.items():
+        for item in items:
+            if item["tool"] != "evaluate_allocation":
+                continue
+            metrics = item["metrics"]
+            optimized = metrics["min_variance_ann_vol"]
+            equal = metrics["equal_weight_ann_vol"]
+            cap = item["parameters"]["max_weight"] * 100
+            labels = [f"研究 {number}"] if number is not None else []
+            if item.get("industry"):
+                labels.append(item["industry"])
+            labels.append(f"单股上限 {cap:g}%")
+            delta = (optimized - equal) * 100
+            precision = 2
+            if delta == 0:
+                comparison = "与等权组合持平，差值为 0 个百分点"
+            else:
+                direction = "高于" if delta > 0 else "低于"
+                # Display enough decimals to reconcile the shown gap with both
+                # rounded endpoints, especially when an advantage changes sign.
+                precision = max(2, -math.floor(math.log10(abs(delta))))
+                for decimals in range(precision, precision + 4):
+                    shown = round(optimized * 100, decimals) - round(equal * 100, decimals)
+                    if round(shown, decimals) == round(delta, decimals):
+                        precision = decimals
+                        break
+                gap = f"{abs(delta):.{precision}f}".rstrip("0").rstrip(".")
+                comparison = f"{direction}等权组合的 {equal:.{precision}%}，相差 **{gap} 个百分点**"
+            lines.append(
+                f"- **{' · '.join(labels)}**，最小方差组合为 {optimized:.{precision}%}，{comparison}。"
+            )
+    if not lines:
+        return []
+    return ["### 样本外年化波动率", "", *lines, ""]
+
+
 def comparison_overview(evidence: dict[int, list[dict]]) -> list[str]:
     """Compare key results without pooling different studies or task identifiers.
 
@@ -546,7 +658,7 @@ def comparison_overview(evidence: dict[int, list[dict]]) -> list[str]:
             if tool == "evaluate_allocation":
                 keys = ("total_return", "ann_vol", "max_drawdown")
                 for prefix, name in (("min_variance_", "最小方差"), ("equal_weight_", "等权")):
-                    cap = f'{params["max_weight"]:.0%}' if prefix == "min_variance_" else "—"
+                    cap = f'{params["max_weight"] * 100:g}%' if prefix == "min_variance_" else "—"
                     allocations.append([
                         label, name, cap, item["oos_start"], *_cells(metrics, keys, prefix),
                     ])

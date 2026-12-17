@@ -25,6 +25,28 @@
       }
       return;
     }
+    const suggestion = event.target.closest("#chat-thread button.chat-next");
+    if (suggestion) {
+      const editor = byId("chat-question");
+      const prompt = suggestion.dataset.prompt;
+      if (!editor || !prompt) return;
+      const existing = editor.value;
+      if (!existing.endsWith(prompt)) {
+        const draft = existing.trim() ? existing + "\n" + prompt : prompt;
+        if (draft.length > editor.maxLength) {
+          editor.setCustomValidity("加入建议后超过字数限制，请先缩短草稿。");
+          editor.reportValidity();
+          editor.setCustomValidity("");
+          return;
+        }
+        window.dash_clientside.set_props("chat-question", { value: draft });
+      }
+      requestAnimationFrame(() => {
+        editor.focus();
+        editor.setSelectionRange(editor.value.length, editor.value.length);
+      });
+      return;
+    }
     const isOpen = toggle.getAttribute("aria-expanded") === "true";
     if (toggle.contains(event.target) || isOpen) {
       toggle.setAttribute("aria-expanded", String(!isOpen));

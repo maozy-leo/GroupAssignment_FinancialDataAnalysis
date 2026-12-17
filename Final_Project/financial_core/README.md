@@ -1,48 +1,8 @@
 # Financial Core
 
-在 `Final_Project/` 下启动 Python 或 Jupyter。以下示例使用本地数据库，可直接在同一进程内完成，无需配置模型。
+计算库提供行情读取、特征构造、回测、风险分析和统计检验。可以在 `Final_Project/` 中直接从 Python 或 Jupyter 调用，无需配置模型。研究工具与自定义计算可以复用相同的函数。
 
-~~~python
-from financial_core import BacktestConfig, run_backtest
-from financial_core.data import load_prices, market_panel
-from financial_core.features import rank, returns, rolling_std
-from financial_core.visualization import plot_series
-
-start = "2024-01-02"
-end = "2025-12-31"
-prices = load_prices(
-    ["600519.SH", "600000.SH", "000001.SZ"],
-    start,
-    end,
-    warmup=120,
-)
-result = run_backtest(
-    prices,
-    start,
-    end,
-    BacktestConfig(fast=20, slow=120, rebalance="weekly"),
-)
-print(result.metrics)
-png = plot_series(result.equity, ["equity", "benchmark_equity"], "Net asset value")
-~~~
-
-用同一份行情构建独立的量价因子。自定义信号按决策日给出，执行层统一滞后一个交易日。例子中取高分股票等权持有，单股权重上限为 50%。
-
-~~~python
-close = market_panel(prices).close
-momentum = rank(returns(close, 20))
-volatility = rank(rolling_std(returns(close, 1), 20))
-alpha = momentum - 0.5 * volatility
-signal = alpha.gt(0.45).astype(float).where(alpha.notna())
-custom = run_backtest(
-    prices,
-    start,
-    end,
-    BacktestConfig(max_weight=0.5),
-    signal=signal.stack().rename("value").reset_index(),
-)
-print(custom.segments)
-~~~
+`load_prices` 读取带评分标记的行情长表。`market_panel` 将样本按交易日和证券对齐，供特征计算使用。`run_backtest` 接受内置策略配置或调用方提供的信号。`visualization.plot_series` 将结果序列输出为 PNG。
 
 ## 数据边界
 

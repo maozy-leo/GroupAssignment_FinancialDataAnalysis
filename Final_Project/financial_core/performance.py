@@ -98,5 +98,4 @@ def baseline(prices: pd.DataFrame, start: str, end: str) -> dict[str, pd.DataFra
         }
     )
     summary = performance(returns)
-    summary["cum_return"] = summary["total_return"]
     return {"metrics": pd.DataFrame([summary]), "equity": table.reset_index()}

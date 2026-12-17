@@ -46,11 +46,10 @@ class Universe:
 
 @dataclass(frozen=True)
 class MarketData:
-    """Aligned adjusted marks and trading masks [days, assets] plus optional fields."""
+    """Aligned adjusted marks and trading masks, both shaped [days, assets]."""
 
     close: pd.DataFrame
     tradable: pd.DataFrame
-    fundamentals: pd.DataFrame | None = None
 
 
     @property

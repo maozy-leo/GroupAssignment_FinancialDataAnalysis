@@ -4,19 +4,27 @@ from __future__ import annotations
 
 import math
 import re
-from typing import Literal
 
 import numpy as np
 import pandas as pd
 from pydantic import Field
 
+from financial_core.performance import TRADING_DAYS
 from financial_core.prediction import MAX_FOLDS, MIN_TEST, MIN_TRAIN
 from research_tools.contracts import StrictModel
 from workspace.artifacts import ArtifactContext
 
 from .design import Scope
+from .findings import (
+    FOLLOWUP_INSTRUCTION,
+    ReportEvidence,
+    ReportSelection,
+    Suggestion,
+    finish_report,
+    qualitative,
+)
 from .model import Model
-from .report_tables import comparison_overview, render_sections
+from .report_tables import allocation_comparison, comparison_overview, render_sections
 from .validation import (
     check_allocation,
     check_did,
@@ -25,21 +33,30 @@ from .validation import (
     check_forecast_labels,
     check_prediction,
     check_prediction_splits,
+    check_risk,
+    check_stock,
+    prediction_boundaries,
 )
 
 
-class ReviewDecision(StrictModel):
-    """Extra experiments may only strengthen the original design, never tune it."""
-
-    note: str = Field(min_length=1, max_length=500)
-    approved: bool
-    supplement: Literal["costs", "sensitivity", "risk"] | None = None
+STOCK_METHOD = (
+    "按复权收盘价计算日简单收益，停牌日沿用最近可交易价格。"
+    f"年化波动率为日收益样本标准差乘以 $\\sqrt{{{TRADING_DAYS}}}$。"
+)
 
 
-class Commentary(StrictModel):
-    """Optional qualitative explanation. All figures come from stored evidence."""
+ALLOCATION_LIMITS = (
+    "权重仅按训练期协方差估计一次，股票间的相关性在样本外可能变化。",
+    "模拟每天恢复目标权重，未扣交易费用，也未模拟成交限制，实盘结果可能不同。",
+    "风险贡献使用样本外已实现的协方差计算，不能视为建仓时已知的风险预测。",
+)
 
-    text: str = Field(min_length=1, max_length=1200)
+
+class AllocationCaveat(StrictModel):
+    """Choose an applicable explanation without rewriting numerical conclusions."""
+
+    focus: int = Field(ge=1, le=len(ALLOCATION_LIMITS))
+    suggestions: list[Suggestion] = Field(default_factory=list, max_length=2)
 
 
 def _method_details(result: dict) -> dict:
@@ -73,8 +90,18 @@ def _method_details(result: dict) -> dict:
         "common_days", "strategy_label", "missing_by_column", "portfolio_weights",
         "tests_passed", "assertions_run", "csv_rows", "horizon",
         "train_start", "train_end", "oos_start", "oos_end", "return_basis", "rebalance",
+        "methodology", "fold_boundaries",
     )
     details = {"parameters": parameters, **{key: source[key] for key in fields if key in source}}
+    plots = [
+        ref["type"] for ref in result.get("artifacts", []) if ref.get("format") == "png"
+    ]
+    if plots:
+        details["plots"] = plots
+    # Rescoring takes only an artifact ID. Cite the horizon of that artifact
+    # so its verified scores and the original training scores share a label.
+    if result["tool"] == "evaluate_predictor" and "horizon" in source:
+        parameters["horizon"] = source["horizon"]
     if result["tool"] == "train_predictor":
         parameters.update(
             model="量价逻辑回归",
@@ -101,6 +128,7 @@ def summaries(tasks: list[dict]) -> list[dict]:
     return [
         {
             "goal": task["goal"],
+            "validation": task.get("validation"),
             "industry": task.get("industry"),
             "task_id": item["task_id"],
             "tool": item["tool"],
@@ -109,7 +137,8 @@ def summaries(tasks: list[dict]) -> list[dict]:
             "metrics": item["metrics"],
             "warnings": item["warnings"],
         }
-        for task in tasks for item in task["results"] if item["status"] == "success"
+        for task in tasks if not task.get("excluded")
+        for item in task["results"] if item["status"] == "success"
     ]
 
 
@@ -243,37 +272,38 @@ def _check_baselines(tasks: list[dict]) -> bool:
 class ReviewerAgent:
     """Hard numerical checks precede optional method and source review."""
 
-    def __init__(self, model: Model) -> None:
-        self.model = model
-
-
-    def review(
-        self,
-        question: str,
-        reply: dict,
-        context: ArtifactContext,
-        prior: dict | None = None,
-    ) -> ReviewDecision:
-        """Inspect stored evidence and request a bounded, independent supplement.
+    @staticmethod
+    def inspect(reply: dict, context: ArtifactContext) -> dict[str, str]:
+        """Verify immutable evidence before a model can assess its implications.
 
         Args:
-            question: Research question.
-            reply: Current exchange with all rounds.
+            reply: Current exchange with eligible tasks.
             context: Grant for exactly these published artifacts.
-            prior: Preceding study selected for a follow-up, if any.
 
         Returns:
-            Approval, rejection or a new methodological objective.
+            Only the executed revisions of any generated programs and tests.
         """
         scripts = {}
+        plot_ids: set[str] = set()
         for ref in reply["artifacts"]:
-            context.read_file(ref["id"])
+            content, extension = context.read_file(ref["id"])
+            if extension == "png":
+                if not content.startswith(b"\x89PNG\r\n\x1a\n"):
+                    raise ValueError("图表文件缺少有效的 PNG 标识")
+                plot_ids.add(ref["id"])
         checks = ["已校验全部产物的 SHA-256 摘要"]
         for task in reply["tasks"]:
             for result in task["results"]:
+                if any(
+                    ref["format"] == "png" and ref["id"] not in plot_ids
+                    for ref in result["artifacts"]
+                ):
+                    raise ValueError("研究结果引用了未发布的图表")
                 refs = {ref["type"]: ref["id"] for ref in result["artifacts"]}
                 metrics = result["metrics"]
                 method = result["tool"]
+                if method in {"analyze_risk", "risk_attribution"}:
+                    checks.append(check_risk(result, refs, context))
                 if method == "evaluate_allocation":
                     checks.append(check_allocation(result, refs, context))
                 if method == "estimate_did" and "did_panel" in refs:
@@ -296,6 +326,7 @@ class ReviewerAgent:
                             horizon=parameters["horizon"],
                         )
                         checks.append(check_prediction(scope, prices, tables))
+                        spec["fold_boundaries"] = prediction_boundaries(scope, prices, tables["folds"])
                     else:
                         scope = Scope(
                             direction=parameters["direction"],
@@ -307,6 +338,8 @@ class ReviewerAgent:
                 if "equity_curve" in refs and "total_return" in metrics:
                     ledger = context.read_table(refs["equity_curve"])
                     _check_ledger(ledger, metrics)
+                    if method == "analyze_stock":
+                        checks.append(check_stock(result, ledger, context))
                     checks.append("已复算逐日净值与最大回撤")
                     if "strategy_return" in ledger:
                         _check_trades(context.read_table(refs["trades"]), result, ledger)
@@ -364,44 +397,7 @@ class ReviewerAgent:
         reply["review"].extend(
             note for note in dict.fromkeys(checks) if note not in reply["review"]
         )
-        completed = {node["objective"] for node in reply["tasks"]}
-        available = set()
-        if completed.intersection({"comparison", "backtest", "robustness"}):
-            available = {"costs", "sensitivity", "risk"} - completed
-        prior_methods = []
-        if prior and any(task.get("custom_predictor") for task in reply["tasks"]):
-            prior_methods = [
-                _method_details(item) for task in prior["tasks"] for item in task["results"]
-                if item["tool"] in {"train_predictor", "execute_python"}
-            ]
-        decision = self.model.decide(
-            "Reviewer",
-            "审查研究方法、代码时序、测试有效性与证据是否覆盖问题。禁止调整参数追逐收益。"
-            "自定义方法的 parameters 为请求约束，实际实现与超参数需核对 scripts 中归档的运行源码。"
-            "换模时对照 prior_methods 检查保留条件，区分训练折标签截止日与事后评分截止日。"
-            "仅在原问题缺少必要检验时从 allowed_supplements 中选一项，其他情况 supplement 为 null。"
-            "costs 只衡量信号交易策略的费用，risk 是股票池等权风险测算，不能代替统计推断。"
-            "不通过时说明真实缺陷。区分方法局限和执行错误，不要把额外研究建议作为必做项。"
-            "给出简洁审查意见。",
-            {
-                "question": question,
-                "evidence": summaries(reply["tasks"]),
-                "scripts": scripts,
-                "prior_reviews": reply["review"],
-                "prior_methods": prior_methods,
-                "allowed_supplements": sorted(available),
-            },
-            ReviewDecision,
-        )
-        if decision:
-            if decision.supplement and decision.supplement not in available:
-                return ReviewDecision(approved=False, note="补充实验不适用于当前方法，" + decision.note[:460])
-            return decision
-        if scripts:
-            return ReviewDecision(approved=False, note="自定义代码尚未通过独立方法审查，保留实验文件。")
-        if "backtest" in completed and "costs" not in completed and re.search("摩擦|成本翻倍", question):
-            return ReviewDecision(approved=False, note="需补充交易成本压力检验", supplement="costs")
-        return ReviewDecision(approved=True, note="已核对本轮研究任务和结果引用。")
+        return scripts
 
 
 class ReportAgent:
@@ -411,12 +407,96 @@ class ReportAgent:
         self.model = model
 
 
-    def combine(self, question: str, studies: dict[int, dict]) -> str:
+    def _intro(
+        self,
+        context: dict,
+        evidence: dict[int | None, list[dict]],
+    ) -> tuple[list[str], list[dict[str, str]]]:
+        """Select key findings and optional next steps in a single model request.
+
+        Args:
+            context: Question and the reviewed observations for this report.
+            evidence: Current results keyed by study number, if available.
+
+        Returns:
+            Locally valued headlines and evidence-linked, unexecuted suggestions.
+        """
+        question = context["question"]
+        sources = ReportEvidence(evidence)
+        lines = allocation_comparison(evidence)
+        if lines:
+            choice = self.model.decide(
+                "Report",
+                "配置比较已由本地核算。根据问题和实测对比，选择最相关的局限说明，"
+                "focus 只填 limits 对应的整数编号。不要改写结论或比较方向。"
+                + FOLLOWUP_INSTRUCTION,
+                {
+                    "question": question,
+                    "comparison": lines,
+                    "limits": dict(enumerate(ALLOCATION_LIMITS, 1)),
+                    "sources": sources.catalog(),
+                },
+                AllocationCaveat,
+            )
+            caveat = choice if isinstance(choice, AllocationCaveat) else AllocationCaveat(focus=1)
+            lines.extend([
+                "差值按未舍入的波动率计算，不能据此判断统计显著性。"
+                f"{ALLOCATION_LIMITS[caveat.focus - 1]}",
+                "",
+            ])
+            return lines, sources.cards(question, caveat.suggestions)
+
+        findings = self.model.decide(
+            "Report",
+            "先回答用户要求。在 highlights 按重要性给出关键结果的 source 整数与 metric 原始键名。"
+            "只引用 sources 中可用的指标，数值由系统从对应任务中读取。"
+            "计算任务选齐用户指定的指标，text 只简述必要口径或留空。"
+            "实验报告和综合报告用两三句中文在 text 回答问题，解释实测差异和局限。"
+            "解释仅依据已核验数据，不得杜撰方向、原因或历史结论。区分样本内外、毛收益和费后收益。"
+            "无对照不做成本归因，不把方向差异解释为显著性或因果，不把模拟干预解释为因果。"
+            "text 不含阿拉伯数字、证券代码、链接、Markdown 或买卖建议。"
+            + FOLLOWUP_INSTRUCTION,
+            {**context, "sources": sources.catalog()},
+            ReportSelection,
+        )
+        titles = sources.headlines(question, findings)
+        if titles:
+            lines.extend(["　".join(f"**{title}**" for title in titles[:2]), ""])
+            lines.extend(f"- {title}" for title in titles[2:])
+            if len(titles) > 2:
+                lines.append("")
+        text = getattr(findings, "text", "")
+        interpretation = qualitative(text) if isinstance(text, str) else ""
+        tools = {item["tool"] for items in evidence.values() for item in items}
+        if tools.intersection({"train_predictor", "transaction_cost_test"}):
+            # Directions and rankings are computed from the checked tables.
+            # A prose comparison can reverse them even without quoting digits.
+            interpretation = "".join(
+                sentence for sentence in re.split(r"(?<=[。！？])", interpretation)
+                if not re.search(
+                    r"高于|低于|超过|优于|劣于|好于|差于|持平|上升|下降|更[高低大小强弱]|"
+                    r"提升|降低|增加|减少|优劣|排名|排序|反转|领先|落后|跑赢|跑输|胜过|不及",
+                    sentence,
+                )
+            )
+        if interpretation and (titles or context.get("mode") != "calculation"):
+            lines.extend([interpretation, ""])
+        proposals = findings.suggestions if isinstance(findings, ReportSelection) else []
+        return lines, sources.cards(question, proposals)
+
+
+    def combine(
+        self,
+        question: str,
+        studies: dict[int, dict],
+        reply: dict | None = None,
+    ) -> str:
         """Assemble a source-bound final report from this thread's checked studies.
 
         Args:
             question: User's instructions for synthesizing existing results.
             studies: Reviewed exchanges keyed by one-based study number.
+            reply: Optional destination exchange for editable follow-up drafts.
 
         Returns:
             Markdown with comparable metrics, source IDs and separate experiment details.
@@ -440,26 +520,8 @@ class ReportAgent:
                 for number, study in list(studies.items())[:6]
             ],
         }
-        interpretation = self.model.decide(
-            "Report",
-            "综合已通过审查的研究，用中文写一段简短的结论摘要，回应问题，指出结果差异、"
-            "稳健性和局限。严格按各研究的实际条件解释，区分样本内外和毛收益、费后收益。"
-            "只作定性比较，限一百五十个汉字以内。用中文概述。不使用阿拉伯数字、"
-            "证券代码、英文缩写、链接或交易建议。等权不保证风险均匀，不能把模拟干预解释为因果关系。",
-            context,
-            Commentary,
-        )
-        lines = ["## 最终研究报告", "", f"本对话共引用 **{len(studies)} 次**已审查的研究。", ""]
-        if interpretation:
-            # F1 is a metric name. Keep independent qualitative sentences when
-            # another sentence contains a number that has not been verified.
-            sentences = re.split(r"(?<=[。！？])", interpretation.text.strip())
-            safe = [
-                part.strip() for part in sentences
-                if not re.search(r"[0-9<>\[\]]|https?://", part.replace("F1", ""))
-            ]
-            if any(safe):
-                lines.extend(["".join(safe), ""])
+        intro, cards = self._intro(context, evidence)
+        lines = ["## 最终研究报告", "", *intro, f"引用本对话的 **{len(studies)} 次**已审查研究。", ""]
         lines.extend(overview)
         warnings = {}
         for number, study in studies.items():
@@ -478,7 +540,7 @@ class ReportAgent:
                 labels = "、".join(map(str, dict.fromkeys(sources)))
                 lines.append(f"- 研究 {labels}　{note}")
         lines.extend(["", "所有表格均取自本对话已审查的实验。不同样本、区间和交易假设的结果应分别解读。"])
-        return "\n".join(lines)
+        return finish_report(lines, reply if reply is not None else {}, cards)
 
 
     def write(self, question: str, scope: Scope, reply: dict) -> str:
@@ -493,18 +555,51 @@ class ReportAgent:
             Markdown with metrics, methodology, warnings and evidence identifiers.
         """
         evidence = summaries(reply["tasks"])
-        commentary = self.model.decide(
-            "Report",
-            "仅写两句简洁中文，解释定性结论和局限。表格会另列数字，不要复述。"
-            "禁止使用任何阿拉伯数字、日期、证券代码、百分号、链接或买卖建议。"
-            "仅描述本次证据和审查意见明确支持的方法与结果。"
-            "不要推断未提供的历史研究内容，也不要为其他实验补充假设。",
-            {"question": question, "evidence": evidence, "review": reply["review"]},
-            Commentary,
-        )
-        lines = ["## 研究结果", ""]
-        if commentary and not re.search(r"[0-9<>\[\]]", commentary.text):
-            lines.extend([commentary.text, ""])
+        state = reply.get("research_state", {})
+        experiments = [
+            record for record in state.get("rounds", [])
+            if record["decision"] not in {"repair", "stop"}
+        ]
+        context = {
+            "question": question,
+            "mode": state.get("mode"),
+            "requirements": state.get("requirements", []),
+            "scope": scope.model_dump(),
+            "evidence": evidence,
+            "review": reply["review"],
+            "experiments": experiments,
+            "prior_run": state.get("prior_run"),
+            "prior_evidence": reply.get("prior_evidence", []),
+        }
+        intro, cards = self._intro(context, {reply.get("study_number"): evidence})
+        lines = ["## 研究结果", "", *intro]
+        measurements = [
+            item for item in evidence
+            if item["tool"] not in {"prepare_dataset", "inspect_dataset", "select_industry"}
+        ]
+        # A named scalar can be answered directly. Keep the full ledger in the
+        # task details and use the complete report for ambiguous or mixed goals.
+        if (
+            state.get("mode", "calculation") == "calculation"
+            and len(measurements) == 1
+            and measurements[0]["tool"] == "analyze_stock"
+            and len(state.get("requirements", [])) <= 1
+            and "n_days" in measurements[0]["metrics"]
+            and not measurements[0]["warnings"]
+            and intro
+        ):
+            item = measurements[0]
+            dates = (
+                f"{item.get('evaluation_start', scope.start)} 至 "
+                f"{item.get('evaluation_end', scope.end)}"
+            )
+            lines.extend([
+                f"{'、'.join(scope.universe)}　{dates}，共 {item['metrics']['n_days']} 个评分日。",
+                "",
+                STOCK_METHOD,
+            ])
+            return finish_report(lines, reply, cards)
+
         lines.extend(self._results(scope, reply, evidence))
         warnings = dict.fromkeys(note for item in evidence for note in item["warnings"])
         if warnings:
@@ -512,8 +607,8 @@ class ReportAgent:
             for note in warnings:
                 note = note.replace("ic_nw_t", "IC 均值 t 值").replace("spread", "高低组收益差")
                 lines.append(f"- {note}")
-        lines.extend(["", "结论仅适用于本次样本和模型假设。历史结果不能保证未来表现。"])
-        return "\n".join(lines)
+        lines.extend(["", "结论仅适用于本次样本和计算口径。历史结果不能保证未来表现。"])
+        return finish_report(lines, reply, cards)
 
 
     @staticmethod
@@ -529,11 +624,12 @@ class ReportAgent:
             Sample definition, execution settings, tables and supporting citations.
         """
         lines: list[str] = []
-        if any(task["objective"] != "coverage" for task in reply["tasks"]):
+        tasks = [task for task in reply["tasks"] if not task.get("excluded")]
+        if any(task["objective"] != "coverage" for task in tasks):
             market = "、".join(scope.universe) or "全市场"
             if scope.industries:
                 market = f"{'、'.join(scope.industries)}，各取期初前一交易日市值前 {scope.sample_size} 名"
-            if all(task["objective"] == "event" for task in reply["tasks"]):
+            if all(task["objective"] == "event" for task in tasks):
                 market = "全市场"
             lines.extend([f"**{market}**　{scope.start} 至 {scope.end}", ""])
 
@@ -553,5 +649,13 @@ class ReportAgent:
                 "",
             ])
 
-        lines.extend(render_sections(reply["tasks"]))
+        if any(item["tool"] == "analyze_stock" for item in evidence):
+            lines.extend([STOCK_METHOD, ""])
+
+        lines.extend(render_sections(tasks))
+        rounds = reply.get("research_state", {}).get("rounds", [])
+        if rounds and not any(item["tool"] == "evaluate_allocation" for item in evidence):
+            for gap in rounds[-1].get("unresolved", []):
+                if limitation := qualitative(gap):
+                    lines.append(f"- 仍有限制　{limitation}")
         return lines

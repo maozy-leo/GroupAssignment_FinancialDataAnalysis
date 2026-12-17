@@ -5,7 +5,6 @@ from io import BytesIO
 from itertools import combinations
 from math import comb, fsum, isclose
 
-import numpy as np
 import pandas as pd
 
 from .econometrics import estimate_did

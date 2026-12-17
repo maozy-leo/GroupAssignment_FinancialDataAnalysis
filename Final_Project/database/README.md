@@ -9,7 +9,7 @@
 | 表 | 字段 | DuckDB 类型 | 含义和单位 |
 |---|---|---|---|
 | 两表 | date | DATE | 上海交易日 |
-| 两表 | symbol | VARCHAR | 带交易所后缀的股票代码，如 600000.SH |
+| 两表 | symbol | VARCHAR | 带交易所后缀的股票代码 |
 | prices | open, high, low, close | DOUBLE | 未复权开、高、低、收，人民币元/股 |
 | prices | adj_open, adj_high, adj_low, adj_close | DOUBLE | 对应的前复权开、高、低、收，元/股 |
 | prices | adj_factor | DOUBLE | 未复权价乘此因子得到前复权价 |
@@ -38,9 +38,9 @@ python -m pip install -r requirements.txt
 python -m data_center.app
 ```
 
-在浏览器打开 [行情数据中心](http://127.0.0.1:8050/)。市场、行业、个股共用交易日，页面默认跟随最新入库日期，选定历史日期后，跳转和刷新均保留该日期。可用 `--port` 指定端口。行情页的 `--database` 参数不改变智能研究的数据源。
+在浏览器打开 [quant lab](http://127.0.0.1:8050/)。市场、行业、个股共用交易日，页面默认跟随最新入库日期，选定历史日期后，跳转和刷新均保留该日期。可用 `--port` 指定端口。行情页的 `--database` 参数不改变智能研究的数据源。
 
-总览中的行业和股票热力图以面积表示成交额，以颜色表示日涨跌幅，红涨绿跌，固定色阶为 ±5%。方块中的简称随可用空间缩放，悬停可查看完整分类或证券名称、代码和实际数值。点击行业后，下方股票图只显示该行业；点击股票可打开同日个股详情。股票图支持按名称或代码查找，并在筛选范围内按成交额、涨幅或跌幅选取最多 80 只股票。
+总览中的行业和股票热力图以面积表示成交额，以颜色表示日涨跌幅，红涨绿跌，固定色阶为 ±5%。方块中的简称随可用空间缩放，悬停可查看完整分类或证券名称、代码和实际数值。点击行业后，下方股票图只显示该行业。点击股票可打开同日个股详情。股票图支持按名称或代码查找，并在筛选范围内按成交额、涨幅或跌幅选取最多 80 只股票。
 
 只有手动触发同步才会请求行情供应商并写库。右上角的“同步当日数据”在后台执行 `data_center/sync_market.py`。脚本根据上海收盘时间和交易日历，从已有历史数据末尾补齐已收盘交易日，逐日以事务同时更新两张日频表与简称。同步开始时页面会等待当前页面查询结束，随后暂停新的查询。同步结束后显示结果并重读数据库。如果中途失败，再次同步会从已入库日期继续。
 
@@ -56,19 +56,4 @@ python data_center/sync_market.py
 
 ## 只读查询
 
-以下示例从仓库根目录运行。
-
-```python
-import duckdb
-
-with duckdb.connect("Final_Project/database/market.duckdb", read_only=True) as db:
-    prices = db.execute(
-        """
-        SELECT date, symbol, adj_close, pe_ttm, total_market_cap, industry
-        FROM prices JOIN fundamentals USING (date, symbol)
-        WHERE symbol = ? AND date >= ?
-        ORDER BY date
-        """,
-        ["600000.SH", "2026-12-01"],
-    ).df()
-```
+使用 DuckDB 的 `read_only=True` 连接数据库，按证券和交易日期筛选所需字段。行情与基本面以 `date` 和 `symbol` 为联合主键，合并时核对缺失情况。研究任务可直接通过[数据接口](../docs/数据与事件.md)获取带有评分期标记的只读切片。

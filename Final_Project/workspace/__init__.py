@@ -4,6 +4,9 @@ from pathlib import Path
 
 
 DEFAULT_HOME = Path(__file__).resolve().parents[1] / "runtime" / "research"
+ARTIFACT_FORMATS: frozenset[str] = frozenset(
+    {"parquet", "png", "csv", "json", "md", "txt", "py"}
+)
 
 
 class Workspace:

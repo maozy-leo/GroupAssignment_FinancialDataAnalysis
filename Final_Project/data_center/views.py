@@ -80,9 +80,22 @@ def picker(
 
 
 def card(label: str, value: str, detail: str) -> html.Div:
+    """Color signed returns consistently with the market heatmaps.
+
+    Args:
+        label: Display name and units.
+        value: Formatted metric, with an explicit sign for returns.
+        detail: Relevant scope or sample information.
+
+    Returns:
+        Summary card using the local red-up and green-down convention.
+    """
+    tone = ""
+    if value.endswith("%") and value not in {"+0.00%", "-0.00%"}:
+        tone = {"+": "up", "-": "down"}.get(value[:1], "")
     return html.Div([
         html.Span(label, className="card-label"),
-        html.Strong(value),
+        html.Strong(value, className=tone),
         html.Small(detail),
     ], className="metric-card")
 
@@ -361,7 +374,7 @@ def stock_page(reader: MarketReader, selection: Selection, params: dict[str, str
         page.content.append(html.P(f"所选交易日没有 {symbol} 的行情，请选择其他股票。"))
         return page
 
-    full_history = reader.stock(symbol, None, selection.day)
+    full_history = reader.stock(symbol, selection.day)
     history = full_history.loc[full_history.date >= selection.start]
     latest = history.iloc[-1]
     status = "交易" if latest.tradable else "停牌"
@@ -393,7 +406,7 @@ def stock_page(reader: MarketReader, selection: Selection, params: dict[str, str
         ], className="cards"),
         panel(
             f"{symbols[symbol]} 日 K 与成交量",
-            charts.candlesticks(full_history, basis == "adjusted", selection.start),
+            charts.candlesticks(full_history, history, adjusted=basis == "adjusted"),
             f"{BASIS[basis]} · {history.date.iloc[0]:%Y-%m-%d} 至 {selection.day} · 证券简称为最近收录值。"
             "点击 MA 图例可叠加多条均线，再次点击可隐藏。均线按有效交易日收盘价计算，满周期后显示。",
         ),

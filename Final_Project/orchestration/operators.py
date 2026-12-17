@@ -5,18 +5,17 @@ from __future__ import annotations
 from dataclasses import dataclass
 import re
 
-from pydantic import Field, JsonValue
-
 from research_tools import RESEARCH_REGISTRY, ToolRequest, ToolResult
 from research_tools.contracts import StrictModel
+from research_tools.strategies import Strategy
 from workspace.artifacts import ArtifactContext
 
 from .coding import CodeAgent
-from .design import Design, Strategy, Task
+from .design import Design, Scope, Step, Task
 from .model import Model
 
 
-DIRECT = {
+OFFLINE_TOOLS = {
     "performance": "analyze_stock",
     "market": "analyze_market",
     "backtest": "backtest_strategy",
@@ -36,18 +35,17 @@ DIRECT = {
     "did": "estimate_did",
 }
 
+# Panel column aliases are meaningful only for prebuilt panels. This planner
+# supplies frozen market quotes and the registry builds the panel internally.
+HOST_INPUTS = {
+    "execution", "parameters", "dataset_id", "artifact_id", "outcome", "treated", "post",
+}
 
-class Step(StrictModel):
-    """A single approved L2 operation with optional overrides."""
 
-    tool: str
-    inputs: dict[str, JsonValue] = Field(default_factory=dict)
+class Routing(StrictModel):
+    """One explicit composition per experiment, keyed by the Planner's task ID."""
 
-
-class Composition(StrictModel):
-    """One direct tool, a small composition, or an explicit delegation to Code."""
-
-    steps: list[Step] = Field(max_length=6)
+    routes: dict[str, list[Step]]
 
 
 @dataclass
@@ -138,7 +136,7 @@ class DataAgent:
             return [RESEARCH_REGISTRY.invoke(job.request("inspect_dataset", {}), job.context)]
         objectives = {task.objective for task in job.design.tasks}
         warmup = max([scope.lookback + 1, 120, *(item.slow for item in scope.variants)])
-        if objectives.intersection({"prediction", "custom", "robustness", "sensitivity"}):
+        if objectives.intersection({"prediction", "custom", "robustness", "sensitivity", "study"}):
             warmup = max(warmup, 300)
         results = []
         universe = scope.universe
@@ -158,7 +156,9 @@ class DataAgent:
             "start": scope.start,
             "end": scope.end,
             "warmup": warmup,
-            "include_fundamentals": "custom" in objectives,
+            # Replanning can switch from a registered method to a custom diagnostic.
+            # Freeze the same columns on both routes to preserve snapshot identity.
+            "include_fundamentals": bool(objectives.intersection({"custom", "study"})),
         }
         prepared = self._resolve(job, job.request("prepare_dataset", params))
         if prepared.error:
@@ -187,12 +187,11 @@ def _strategy_hint(task: Task) -> Strategy | None:
     return None
 
 
-def _strategies(job: Assignment, compare: bool = False) -> list[dict]:
-    """Resolve the signals tested by this particular branch of the graph.
+def _strategies(job: Assignment) -> list[dict]:
+    """Resolve the signals for an offline branch without an explicit tool route.
 
     Args:
         job: Validated design, selected node and original question.
-        compare: A composed tool call requests the full strategy comparison.
 
     Returns:
         One signal for a named task or the full set for a shared comparison.
@@ -200,9 +199,7 @@ def _strategies(job: Assignment, compare: bool = False) -> list[dict]:
     scope = job.design.scope
     task = job.task
     peers = [node for node in job.design.tasks if node.industry == task.industry]
-    windows = [variant.model_dump() for variant in scope.variants] or [{"fast": 20, "slow": 120}]
-    momentum = {"strategy": "momentum", "parameters": {"lookback": scope.lookback}}
-    averages = [{"strategy": "moving_average_cross", "parameters": item} for item in windows]
+    averages = _signal_specs(scope, ["moving_average_cross"])
     backtests = [node for node in peers if node.objective == "backtest"]
     parents = [node for node in backtests if node.id in task.parents]
     parent = parents[0] if len(parents) == 1 else None
@@ -214,26 +211,27 @@ def _strategies(job: Assignment, compare: bool = False) -> list[dict]:
     siblings = [node for node in peers if node.objective == task.objective]
     if not chosen and len(siblings) > 1 and task.objective in {"backtest", "costs", "stress"}:
         raise ValueError(f"{task.id} 缺少明确策略，无法区分同级任务")
-    if compare or task.objective == "comparison" or (
-        shared_test and (comparing or both or len(backtests) > 1 or len(windows) > 1)
+    if task.objective == "comparison" or (
+        shared_test and (comparing or both or len(backtests) > 1 or len(averages) > 1)
     ):
         if len(averages) == 1 or both or "momentum" in named:
-            return [*averages, momentum]
+            return averages + _signal_specs(scope, ["momentum"])
         return averages
 
     strategy = chosen or scope.strategy
-    if strategy == "momentum":
-        return [momentum]
-    if strategy == "buy_and_hold":
-        return [{"strategy": strategy, "parameters": {}}]
+    if strategy != "moving_average_cross":
+        return _signal_specs(scope, [strategy])
 
     goal = task.goal + (" " + parent.goal if parent else "")
     pairs = re.findall(r"(\d+)\s*[/／]\s*(\d+)", goal)
-    if len(windows) > 1 and pairs:
+    if len(averages) > 1 and pairs:
         specified = {(int(fast), int(slow)) for fast, slow in pairs}
-        selected = [item for item in windows if (item["fast"], item["slow"]) in specified]
+        selected = [
+            spec for spec in averages
+            if (spec["parameters"]["fast"], spec["parameters"]["slow"]) in specified
+        ]
         if selected:
-            return [{"strategy": strategy, "parameters": item} for item in selected]
+            return selected
     return [averages[0]]
 
 
@@ -254,8 +252,10 @@ def _strategy_inputs(job: Assignment, step: Step) -> dict:
     params = {"execution": execution}
     if scope.oos_start:
         params["oos_start"] = scope.oos_start
+    if "strategies" in step.inputs:
+        return params
     if step.tool == "compare_strategies":
-        return {**params, "strategies": _strategies(job, compare=True)}
+        return {**params, "strategies": _strategies(job)}
     if "strategy" not in step.inputs:
         params.update(_strategies(job)[0])
     if step.tool == "parameter_sensitivity" and len(scope.variants) > 1:
@@ -294,19 +294,17 @@ def _inputs(job: Assignment, step: Step) -> dict:
         params.update(_strategy_inputs(job, step))
     elif tool in {"analyze_factor", "compare_factors"}:
         params.update(lookback=scope.lookback, groups=scope.groups)
-        if tool == "compare_factors" and (scope.horizons or scope.include_composite):
+        if tool == "analyze_factor":
+            params["factor"] = scope.factor
+        elif scope.horizons or scope.include_composite:
             params["horizons"] = scope.horizons or [scope.horizon]
             params["include_composite"] = scope.include_composite
         else:
             params["horizon"] = scope.horizon
-        if tool == "analyze_factor":
-            params["factor"] = scope.factor
     elif tool in {"optimize_portfolio", "evaluate_allocation"}:
         params["max_weight"] = scope.max_weight
         if tool == "evaluate_allocation":
             params["oos_start"] = scope.oos_start
-    elif tool == "train_predictor":
-        params["horizon"] = scope.horizon
     elif tool == "estimate_did":
         params.update(scope.model_dump(include={"treated_symbols", "intervention_date"}))
     protected = {"universe", "start", "end", "dataset_id", "artifact_id"}
@@ -315,12 +313,232 @@ def _inputs(job: Assignment, step: Step) -> dict:
     return {**params, **step.inputs, "dataset_id": job.reference("prices")}
 
 
+def _signal_specs(scope: Scope, names: list) -> list[dict]:
+    """Bind strategy names to the same windows in every comparison arm.
+
+    Args:
+        scope: Frozen windows and assumptions.
+        names: Signal names from the chosen method.
+
+    Returns:
+        Distinct strategy settings including all requested moving average pairs.
+    """
+    variants = [item.model_dump() for item in scope.variants] or [{"fast": 20, "slow": 120}]
+    parameters = {
+        "moving_average_cross": variants,
+        "momentum": [{"lookback": scope.lookback}],
+        "buy_and_hold": [{}],
+    }
+    specs = []
+    for entry in names:
+        name = entry.get("strategy", entry.get("type")) if isinstance(entry, dict) else entry
+        if not isinstance(name, str) or name not in parameters:
+            raise ValueError("请选择已注册的交易信号，其余方法须交给 Code")
+        for windows in parameters[name]:
+            spec = {"strategy": name, "parameters": windows}
+            if spec not in specs:
+                specs.append(spec)
+    return specs
+
+
+def _expand_step(scope: Scope, step: Step) -> list[Step]:
+    """Bind one capability to the authorized method grid without changing the sample.
+
+    Args:
+        scope: Frozen settings shared across experiments.
+        step: Tool Agent's proposal for one registered capability.
+
+    Returns:
+        Concrete operations, expanding only dimensions unsupported in one L2 call.
+    """
+    tool = step.tool
+    fields = RESEARCH_REGISTRY[tool].model.model_fields
+    if {"dataset_id", "artifact_id", "universe", "start", "end"} & step.inputs.keys():
+        raise ValueError("工具选择不能修改冻结的行情与产物引用")
+    bound = (Scope.model_fields.keys() - {"factor"}) | HOST_INPUTS | {"strategies"}
+    inputs = {key: value for key, value in step.inputs.items() if key not in bound}
+    if "weights" in fields and isinstance(inputs.get("weights"), list):
+        weights = inputs["weights"]
+        if not scope.universe or len(weights) != len(scope.universe):
+            raise ValueError("权重列表必须与明确指定的证券一一对应")
+        inputs["weights"] = dict(zip(scope.universe, weights, strict=True))
+    if "strategy" in fields or "strategies" in fields:
+        names = step.inputs.get("strategies") or [step.inputs.get("strategy", scope.strategy)]
+        if not isinstance(names, list):
+            raise ValueError("strategies 应提供交易信号列表")
+        specs = _signal_specs(scope, names)
+        if "strategies" in fields:
+            if len(specs) < 2:
+                raise ValueError("比较策略须提供两种交易信号或多组参数")
+            return [Step(tool=tool, inputs={**inputs, "strategies": specs})]
+        return [Step(tool=tool, inputs={**inputs, **spec}) for spec in specs]
+
+    if "horizon" in fields and "horizons" not in fields:
+        expanded = []
+        for horizon in scope.horizons or [scope.horizon]:
+            expanded.append(Step(tool=tool, inputs={**inputs, "horizon": horizon}))
+            if tool == "train_predictor":
+                expanded.append(Step(tool="evaluate_predictor"))
+        return expanded
+    return [Step(tool=tool, inputs=inputs)]
+
+
+def _expand_route(scope: Scope, route: list[Step]) -> list[Step]:
+    """Resolve the same sequence for task comparison and execution.
+
+    Args:
+        scope: Frozen research settings, including all requested horizons.
+        route: Ordered registered steps, or an empty list for custom code.
+
+    Returns:
+        Distinct calls with each training step followed by its own evaluation.
+    """
+    selected: list[Step] = []
+    has_training = any(step.tool == "train_predictor" for step in route)
+    for step in route:
+        if has_training and step.tool == "evaluate_predictor":
+            continue
+        if step.tool == "train_predictor" and any(item.tool == step.tool for item in selected):
+            continue
+        for operation in _expand_step(scope, step):
+            # Identical scoring steps consume different prediction artifacts.
+            if operation.tool == "evaluate_predictor" or operation not in selected:
+                selected.append(operation)
+    return selected
+
+
+def _capability(spec: dict) -> dict:
+    """Describe the callable surface after sample and method bindings are applied.
+
+    Args:
+        spec: A live registry manifest, including components and schemas.
+
+    Returns:
+        Compact method metadata that separates model choices from host inputs.
+    """
+    fields = spec["input_schema"]["properties"].keys()
+    frozen = Scope.model_fields.keys() - {"factor", "strategy"}
+    frozen |= HOST_INPUTS
+    options = fields - frozen
+    if "strategy" in options:
+        options.remove("strategy")
+        options.add("strategies")
+    outputs = spec["artifacts"]
+    description = spec["description"]
+    if "comparison_equity" in outputs:
+        description += "每组均有累计收益、最大回撤和逐日净值。"
+    if "execution" in fields:
+        description += "支持多股、日周月调仓和三项费用。"
+    if "include_composite" in fields:
+        description += "等权合成日截面标准分数，多期限含分组毛收益和 IC 均值 Newey-West t 值。"
+    if "predictions" in outputs:
+        description += "含训练标签边界隔离、逐折验证、AUC、F1、准确率和多数类基准。"
+    if "did_panel" in outputs:
+        description += "按日收益，含干预前中点时间安慰剂。"
+    return {
+        "name": spec["name"],
+        "description": description,
+        "capabilities": spec["capabilities"],
+        "automatic": sorted(fields & frozen),
+        "inputs": sorted(options),
+        "outputs": [name for name in outputs if name != "prices"],
+        "components": spec["components"],
+    }
+
+
 class ToolAgent:
     """Match capabilities, compose registered tools, then delegate unmet questions."""
 
     def __init__(self, model: Model) -> None:
         self.model = model
         self.coder = CodeAgent(model)
+
+
+    def route(
+        self,
+        question: str,
+        graph: Design,
+        current: str,
+    ) -> Design:
+        """Choose capabilities jointly so shared experiments use consistent methods.
+
+        Args:
+            question: User's research constraints.
+            graph: Valid method graph before industry replication.
+            current: Current stage as selected by the Research Agent.
+
+        Returns:
+            Validated graph recording each explicit implementation proposal.
+        """
+        studies = {node.id: node for node in graph.tasks if node.objective in {"study", "custom"}}
+        if not studies:
+            return graph
+        manifests = RESEARCH_REGISTRY.catalog()
+        catalog = {
+            item["name"]: item for item in manifests
+            if item["category"] != "data" and item["name"] != "event_study"
+        }
+        context = {
+            "question": question,
+            "current_experiment": current,
+            "scope": graph.scope.model_dump(),
+            "experiments": [task.model_dump() for task in studies.values()],
+            "upstream": [
+                item["description"] for item in manifests
+                if item["category"] == "data"
+            ],
+            "catalog": [_capability(spec) for spec in catalog.values()],
+        }
+        proposal = self.model.decide(
+            "Tool",
+            "为 experiments 每个 id 提交一条 routes 映射，值为最多六步的数组，每步填 tool 和 inputs。"
+            "只实现当前阶段各实验的 goal，不做后续阶段或其他实验。validation 供 Reviewer 评判，"
+            "无需新增额外指标。Data 已执行 upstream，分行业已按期初前一交易日总市值冻结可交易非 ST 样本，"
+            "系统把本方案复制到每个行业，工具只计算单个已冻结股票池。"
+            "选择最小充分组合，不得为基准实验附加稳健性测试。已含 components 不重复调用，"
+            "outputs 中 *_plot 已自动画图。注册工具组合仍无法满足指定方法时，"
+            "不得偷换方法，必须将该 id 映射为空数组，显式委托 Code。"
+            "指定 custom_predictor 必须委托 Code。automatic 均由系统按 scope 绑定。"
+            "inputs 默认填空对象，不填数据或产物引用。系统一次展开全部预测期限并自动重算分类评分，"
+            "训练和单因子各只选一次。因子可指定 factor 为 momentum 或 low_volatility。"
+            '策略步骤只填字符串数组，如 {"strategies":["moving_average_cross","momentum"]}，'
+            "双均线用 moving_average_cross，动量用 momentum，"
+            "持有用 buy_and_hold。多策略每步列全所有信号，系统自动绑定 variants、lookback、"
+            "rebalance、commission、slippage 和 sell_tax。策略间基准比较可与交易成本检验组合，"
+            "成本检验自动按策略展开并一次覆盖 cost_multipliers 的全部档位。"
+            '等权直接填 inputs={}，非等权 weights 为股票代码到权重的字典。'
+            "独立风险归因或分股风险贡献选 risk_attribution，普通风险分析用 analyze_risk。"
+            "样本外最小方差配置对照含分股贡献时只用 evaluate_allocation。已有图表不要重复生成。",
+            context,
+            Routing,
+        )
+        if proposal is None or proposal.routes.keys() != studies.keys():
+            raise ValueError("工具选择未完整覆盖本轮实验，不能授权执行。")
+        tasks = []
+        for task in graph.tasks:
+            if task.id not in studies:
+                tasks.append(task)
+                continue
+            steps = proposal.routes[task.id]
+            if any(step.tool not in catalog for step in steps):
+                raise ValueError("工具选择超出本轮数据授权或使用了未注册能力")
+            if task.custom_predictor and steps:
+                raise ValueError("指定的预测模型不可用其他工具替代")
+            # The general risk tool has a contribution table but omits the
+            # decomposition plot and absolute contributions from the report.
+            if (
+                len(steps) == 1 and steps[0].tool == "analyze_risk"
+                and re.search("风险归因|风险贡献|波动归因", question)
+                and re.search("风险归因|风险贡献|波动归因", task.goal)
+                and not re.search("回撤|VaR|尾部风险|风险价值", question, re.I)
+            ):
+                steps = [Step(tool="risk_attribution", inputs=steps[0].inputs)]
+            tasks.append(Task.model_validate({
+                **task.model_dump(),
+                "objective": "study" if steps else "custom",
+                "route": steps,
+            }))
+        return Design(scope=graph.scope, tasks=tasks)
 
 
     def select(self, job: Assignment) -> list[Step]:
@@ -332,73 +550,22 @@ class ToolAgent:
         Returns:
             Ordered L2 calls. An empty list delegates to Code Agent.
         """
-        direct = DIRECT.get(job.task.objective)
-        if direct == "analyze_risk" and "归因" in job.task.goal and "归因" in job.question:
-            direct = "risk_attribution"
-        catalog = {
-            item["name"]: item for item in RESEARCH_REGISTRY.catalog()
-            if item["category"] != "data"
-        }
-        # A custom event definition does not grant a market-wide ST study.
-        if job.task.objective == "custom" and not re.search(
-            r"摘帽|戴帽|\bST\b", job.question, re.I
-        ):
-            catalog.pop("event_study", None)
-        if job.task.custom_predictor:
-            # train_predictor cannot be configured with an alternative estimator.
-            catalog.pop("train_predictor", None)
-        if direct in catalog:
-            if direct in {"backtest_strategy", "transaction_cost_test", "stress_test"}:
-                return [Step(tool=direct, inputs=spec) for spec in _strategies(job)]
-            scope = job.design.scope
-            if direct == "optimize_portfolio" and scope.oos_start:
-                return [Step(tool="evaluate_allocation")]
-            if direct == "train_predictor":
-                steps = []
-                for horizon in scope.horizons or [scope.horizon]:
-                    steps.append(Step(tool=direct, inputs={"horizon": horizon}))
-                    steps.append(Step(tool="evaluate_predictor"))
-                return steps
-            if direct == "analyze_factor" and scope.horizons:
-                return [
-                    Step(tool=direct, inputs={"horizon": horizon})
-                    for horizon in scope.horizons
-                ]
-            return [Step(tool=direct)]
-        composition = self.model.decide(
-            "Tool",
-            "优先选一个完全匹配的高级工具，其次组合多步。无法完整满足时返回空 steps 转交 Code。"
-            "inputs 仅填方法参数，系统自动绑定数据与日期，不得填写 dataset_id、artifact_id、"
-            "universe、start、end。不得以近似方法替代指定算法。",
-            {
-                "goal": job.task.goal,
-                "question": job.question,
-                "required_predictor": job.task.custom_predictor,
-                "scope": job.design.scope.model_dump(),
-                "tools": [
-                    {
-                        "name": spec["name"],
-                        "description": spec["description"],
-                        "capabilities": spec["capabilities"],
-                        "inputs": list(spec["input_schema"]["properties"]),
-                        "artifacts": spec["artifacts"],
-                    }
-                    for spec in catalog.values()
-                ],
-            },
-            Composition,
-        )
-        # Only an explicit empty proposal authorizes delegation to the Code Agent.
-        if composition is None:
-            if job.task.custom_predictor:
-                raise ValueError(
-                    f"无法为指定模型「{job.task.custom_predictor}」选择工具。"
-                    "内置预测仅支持逻辑回归，请检查在线模型配置后重试。"
-                )
-            raise ValueError("工具选择未获得有效模型决策，不能转交代码执行")
-        if any(step.tool not in catalog for step in composition.steps):
-            raise ValueError("工具选择超出当前研究范围，请重新规划")
-        return composition.steps
+        if job.task.route == [] and not self.model.enabled:
+            raise ValueError("离线模式不能执行历史自定义实验，请启用在线研究后重试。")
+        if job.task.route is not None:
+            return _expand_route(job.design.scope, job.task.route)
+
+        direct = OFFLINE_TOOLS.get(job.task.objective)
+        if not direct:
+            method = job.task.custom_predictor or job.task.goal
+            raise ValueError(f"离线工具无法实现「{method}」，请启用在线研究后重试。")
+        if direct in {"backtest_strategy", "transaction_cost_test", "stress_test"}:
+            return [Step(tool=direct, inputs=spec) for spec in _strategies(job)]
+        if direct == "optimize_portfolio" and job.design.scope.oos_start:
+            return [Step(tool="evaluate_allocation")]
+        if direct in {"train_predictor", "analyze_factor"}:
+            return _expand_step(job.design.scope, Step(tool=direct))
+        return [Step(tool=direct)]
 
 
     def run(self, job: Assignment) -> list[ToolResult]:
@@ -414,6 +581,8 @@ class ToolAgent:
         if not steps:
             request = job.request("execute_python", {
                 "goal": job.task.goal,
+                "validation": job.task.validation,
+                "industry": job.task.industry,
                 "question": job.question,
                 "required_predictor": job.task.custom_predictor,
                 "scope": job.design.scope.model_dump(),
@@ -425,25 +594,6 @@ class ToolAgent:
         for step in steps:
             request = job.request(step.tool, _inputs(job, step))
             result = RESEARCH_REGISTRY.invoke(request, job.context)
-            if result.error and result.error.code == "INVALID_INPUT" and step.inputs:
-                replacement = self.model.decide(
-                    "Tool",
-                    "根据输入协议修复当前调用一次。禁止更改研究目标、数据、股票池和日期。"
-                    "只填必要的方法参数，保留工具名称。",
-                    {
-                        "task": job.task.model_dump(),
-                        "step": step.model_dump(),
-                        "error": result.error.model_dump(),
-                        "schema": RESEARCH_REGISTRY[step.tool].model.model_json_schema(),
-                    },
-                    Step,
-                )
-                if replacement and replacement.tool == step.tool:
-                    retry = job.request(step.tool, _inputs(job, replacement))
-                    diagnostic = result.error.model_dump()
-                    result = RESEARCH_REGISTRY.invoke(retry, job.context)
-                    result.provenance["repaired_input"] = diagnostic
-                    request = retry
             if step.tool in {"transaction_cost_test", "stress_test"} and not result.error:
                 inputs = result.provenance["parameters"]
                 windows = inputs.get("parameters", {})

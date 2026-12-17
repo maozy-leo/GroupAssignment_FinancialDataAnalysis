@@ -9,6 +9,7 @@ from research_tools import ToolResult
 from workspace import Workspace
 from workspace.artifacts import ArtifactContext
 
+from .budget import BudgetExceeded
 from .design import Design, Task
 from .model import Model
 from .operators import Assignment, DataAgent, ToolAgent
@@ -105,6 +106,8 @@ class Scheduler:
                         })
                         known.add(reference.id)
             node["status"] = "SUCCEEDED" if results and not results[-1].error else "FAILED"
+        except (BudgetExceeded, CancelledError):
+            raise
         except Exception as error:
             node["status"] = "FAILED"
             node["error"] = str(error) if isinstance(error, ValueError) else type(error).__name__
@@ -149,6 +152,8 @@ class Scheduler:
                     for future in running:
                         future.cancel()
                     raise CancelledError
+                if budget := getattr(self.tools.model, "budget", None):
+                    budget.admit()
                 self._ready(nodes)
                 self.checkpoint()
                 for key, node in nodes.items():

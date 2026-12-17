@@ -11,10 +11,13 @@ from .datasets import Day
 from .registry import Experiment, RESEARCH_REGISTRY
 
 
+Industry = Literal["银行", "医药", "科技"]
+
+
 class IndustryRequest(StrictModel):
     """Define the industry proxy, first scoring date and pre-period sample size."""
 
-    industry: Literal["银行", "医药", "科技"]
+    industry: Industry
     start: Day
     size: int = Field(default=5, ge=1, le=30)
 

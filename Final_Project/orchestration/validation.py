@@ -7,6 +7,9 @@ from io import BytesIO
 import numpy as np
 import pandas as pd
 
+from financial_core.data import validate_data
+from financial_core.features import price_history, price_volume_features
+from financial_core.performance import TRADING_DAYS
 from research_tools.contracts import Tables
 from workspace.artifacts import ArtifactContext
 
@@ -140,6 +143,257 @@ def _match(actual: object, expected: object, name: str) -> None:
     _require(consistent, f"{name} 复算不一致")
 
 
+def _quote_sample(source: dict, context: ArtifactContext) -> tuple[pd.DataFrame, pd.Series]:
+    """Reconstruct eligible quotes and scoring dates from the original selection.
+
+    Args:
+        source: Tool provenance including the original selection parameters.
+        context: Read authority for the frozen market snapshot.
+
+    Returns:
+        Quotes [stock days, fields] and scoring dates [eligible stock days].
+    """
+    params = source["parameters"]
+    dataset = source["dataset_id"]
+    _require(params.get("dataset_id") in (None, dataset), "行情快照不符")
+    prices = context.read_table(dataset)
+    if params.get("universe"):
+        prices = prices.loc[prices["symbol"].isin(params["universe"])]
+    validate_data(prices)
+    prices = prices.sort_values("date")
+    mask = prices["is_evaluation"]
+    _require(pd.api.types.is_bool_dtype(mask) and not mask.isna().any(), "评分标记无效")
+    _require(
+        mask.any() and mask.eq(prices["date"].ge(prices.loc[mask, "date"].min())).all(),
+        "评分期混入预热日",
+    )
+    if params.get("start"):
+        mask = mask & prices["date"].between(params["start"], params["end"])
+    dates = prices.loc[mask, "date"]
+    _require(not dates.empty, "评分期无行情")
+    _require(
+        dates.min().date().isoformat() == source["evaluation_start"]
+        and dates.max().date().isoformat() == source["evaluation_end"],
+        "评分起止日不符",
+    )
+
+    return prices, dates
+
+
+def check_stock(result: dict, ledger: pd.DataFrame, context: ArtifactContext) -> str:
+    """Recalculate single-stock performance directly from the authorized quotes.
+
+    Args:
+        result: Successful stock analysis and its original selection parameters.
+        ledger: Published daily returns, prices and wealth [scoring days, fields].
+        context: Read authority for the originating snapshot.
+
+    Returns:
+        Verification note including session count and annualization convention.
+    """
+    prices, dates = _quote_sample(result["provenance"], context)
+    _require(prices["symbol"].nunique() == 1, "个股计算必须只含一只股票")
+    _require(ledger["symbol"].eq(prices["symbol"].iat[0]).all(), "个股账本标的不符")
+    _require(pd.Index(ledger["date"]).equals(pd.Index(dates)), "个股评分日期不符")
+    close = prices["adj_close"].astype(float)
+    marks = close.where(prices["tradable"].astype(bool)).ffill().fillna(close.iat[0])
+    daily = marks.div(marks.shift(fill_value=marks.iat[0])).sub(1).loc[dates.index]
+    _match(ledger["adj_close"], close.loc[dates.index], "个股复权收盘价")
+    _match(ledger["daily_return"], daily, "个股逐日收益")
+
+    count = len(daily)
+    wealth = (daily + 1).cumprod()
+    cagr = wealth.iat[-1] ** (TRADING_DAYS / count) - 1
+    loss = (wealth / wealth.cummax().clip(lower=1) - 1).min()
+    volatility = np.std(daily, ddof=1) * np.sqrt(TRADING_DAYS) if count > 1 else None
+    excess = daily.mean() * TRADING_DAYS - 0.02
+    expected = {
+        "n_days": count,
+        "ann_vol": volatility,
+        "cagr": cagr,
+        "sharpe": excess / volatility if volatility and volatility > 1e-10 else None,
+        "calmar": cagr / -loss if loss < -1e-15 else None,
+    }
+    metrics = result["metrics"]
+    for name, value in expected.items():
+        _require(name in metrics, f"个股计算缺少 {name}")
+        if value is None:
+            _require(metrics[name] is None, f"{name} 应为未定义")
+        else:
+            _match(metrics[name], value, name)
+    return f"已从行情独立核对 {count} 个评分日的个股收益与绩效指标，按 {TRADING_DAYS} 日年化"
+
+
+def _risk_sample(source: dict, context: ArtifactContext) -> tuple[pd.DataFrame, pd.Series]:
+    """Reconstruct common scoring returns and authorized weights from raw quotes.
+
+    Args:
+        source: Risk calculation provenance and selection criteria.
+        context: Read authority for the frozen market snapshot.
+
+    Returns:
+        Decimal returns [complete scoring days, symbols] and weights [symbols].
+    """
+    prices, dates = _quote_sample(source, context)
+    params = source["parameters"]
+    # Fill only explicit halt records. A missing stock-day must invalidate both
+    # that day's return and the next day's, even when other symbols were quoted.
+    observed = prices["adj_close"].astype(float).where(prices["tradable"].astype(bool))
+    marks = observed.groupby(prices["symbol"]).ffill()
+    levels = prices.assign(mark=marks).pivot(index="date", columns="symbol", values="mark")
+    daily = (levels / levels.shift() - 1).loc[dates.min():dates.max()].dropna()
+    _require(
+        len(daily) >= 2 and len(daily) == source["common_days"]
+        and daily.index[0].date().isoformat() == source["common_start"]
+        and daily.index[-1].date().isoformat() == source["common_end"],
+        "风险共同收益期不符",
+    )
+    symbols = daily.columns
+    if params.get("universe"):
+        _require(set(symbols) == set(params["universe"]), "指定股票池与风险行情标的不一致")
+    requested = params.get("weights")
+    if requested is None:
+        weights = pd.Series(1 / len(symbols), index=symbols)
+    else:
+        _require(set(requested) == set(symbols), "指定风险权重与标的不一致")
+        weights = pd.Series(requested, dtype=float).reindex(symbols)
+    _require(weights.ge(0).all() and abs(weights.sum() - 1) <= 1e-9, "风险权重必须非负且满仓")
+    if requested is not None:
+        weights = weights / sum(requested.values())
+    actual = pd.Series(source["portfolio_weights"])
+    _require(set(actual.index) == set(symbols), "风险权重遗漏或增加标的")
+    _match(actual.reindex(symbols), weights, "风险组合权重")
+    return daily, weights
+
+
+def _risk_measures(daily: pd.DataFrame, portfolio: pd.Series, weights: pd.Series) -> dict:
+    """Recalculate peak losses and the exact worst five percent of the sample.
+
+    Args:
+        daily: Constituent returns [days, symbols].
+        portfolio: Fixed-weight returns [days].
+        weights: Frozen target exposures [symbols].
+
+    Returns:
+        Downside risk, concentration and mean correlation where defined.
+    """
+    values = portfolio.to_numpy()
+    capital = np.cumprod(np.r_[1.0, 1 + values])
+    tail = np.clip(len(values) * 0.05 - np.arange(len(values)), 0, 1)
+    metrics = {
+        "max_drawdown": (capital / np.maximum.accumulate(capital)).min() - 1,
+        "var_95": -np.quantile(values, 0.05),
+        "cvar_95": -np.average(np.sort(values), weights=tail),
+        "weight_hhi": weights.dot(weights),
+    }
+    if len(weights) > 1:
+        varying = daily.loc[:, daily.nunique() > 1]
+        count = len(varying.columns)
+        correlation = None
+        if count > 1:
+            pairs = np.corrcoef(varying.to_numpy(), rowvar=False)
+            correlation = pairs[np.triu_indices(count, 1)].mean()
+        metrics["mean_pair_correlation"] = correlation
+    return metrics
+
+
+def _risk_parts(
+    daily: pd.DataFrame,
+    weights: pd.Series,
+    portfolio: pd.Series,
+    parts: pd.DataFrame,
+) -> pd.Series:
+    """Audit the decomposition by projecting each stock's returns onto the portfolio.
+
+    Args:
+        daily: Independent simple returns [days, symbols].
+        weights: Target weights [symbols].
+        portfolio: Fixed-weight returns [days].
+        parts: Reported attribution evidence [symbols, fields].
+
+    Returns:
+        Verified contribution shares [symbols], potentially negative.
+    """
+    table = parts.set_index("symbol")
+    _require(
+        table.index.is_unique and set(table.index) == set(weights.index),
+        "风险归因表应对每个标的恰有一行",
+    )
+    table = table.reindex(weights.index)
+    centered = portfolio - portfolio.mean()
+    exposure = daily.sub(daily.mean()).T.dot(centered) / centered.dot(centered)
+    shares = weights * exposure
+    _match(table["weight"], weights, "归因权重")
+    _match(table["risk_share"], shares, "逐股风险贡献占比")
+    contributions = shares * portfolio.std() * np.sqrt(TRADING_DAYS)
+    _match(table["risk_contribution"], contributions, "逐股风险贡献")
+    return shares
+
+
+def check_risk(result: dict, refs: dict, context: ArtifactContext) -> str:
+    """Validate both L2 risk endpoints independently of their covariance calculation.
+
+    Args:
+        result: Serialized analyze_risk or risk_attribution result.
+        refs: Authorized evidence identifiers indexed by artifact type.
+        context: Read access to the underlying quotes and result tables.
+
+    Returns:
+        Description of the verified sample, weights and risk statistics.
+
+    Raises:
+        ValueError: If the evidence is absent or inconsistent with raw quotes.
+    """
+    try:
+        _require(result["tool"] in {"analyze_risk", "risk_attribution"}, "风险工具不匹配")
+        daily, weights = _risk_sample(result["provenance"], context)
+        portfolio = daily.mul(weights).sum(axis=1)
+        volatility = portfolio.std() * np.sqrt(TRADING_DAYS)
+        expected: dict = {"annual_volatility": volatility}
+        is_attribution = result["tool"] == "risk_attribution"
+        metrics = result["metrics"]
+        if volatility > 0:
+            shares = _risk_parts(
+                daily,
+                weights,
+                portfolio,
+                context.read_table(refs["attribution"]),
+            )
+            if len(weights) <= 10:
+                for symbol, share in shares.items():
+                    expected[f"{symbol}_risk_share"] = share
+                    if is_attribution:
+                        expected[f"{symbol}_risk_contribution"] = volatility * share
+            if is_attribution:
+                leader = metrics["largest_contributor"]
+                _match(shares.at[leader], shares.max(), "最大风险贡献标的")
+                expected.update(n_days=len(daily), largest_risk_share=shares.max())
+        else:
+            _require(not is_attribution and "attribution" not in refs, "零波动组合不能定义贡献占比")
+
+        if not is_attribution:
+            rows = context.read_table(refs["daily_returns"]).set_index("date")
+            _require(rows.index.equals(daily.index), "风险逐日收益日期不符")
+            _match(rows["daily_return"], portfolio, "组合逐日收益")
+            expected.update(_risk_measures(daily, portfolio, weights))
+            summary = context.read_table(refs["risk"])
+            _require(len(summary) == 1 and set(summary) == set(expected), "风险统计表字段不符")
+        keys = set(expected) | ({"largest_contributor"} if is_attribution else set())
+        _require(set(metrics) == keys, "风险指标缺失或多余")
+        for key, value in expected.items():
+            if value is None:
+                _require(not is_attribution and metrics[key] is None, "相关性应为空")
+                _require(pd.isna(summary[key].iat[0]), "风险统计表的相关性应为空")
+                continue
+            _match(metrics[key], value, key)
+            if not is_attribution:
+                _match(summary[key].iat[0], value, f"风险表 {key}")
+    except KeyError as error:
+        raise ValueError(f"风险复核缺少必要证据或标的 {error}") from error
+    method = "逐股风险贡献" if is_attribution else "逐日收益、波动、回撤与尾部风险"
+    return f"已从原始行情复核 {len(weights)} 只证券、{len(daily)} 个共同收益日的{method}"
+
+
 def check_prediction_splits(scope: Scope, prices: pd.DataFrame, evidence: bytes) -> None:
     """Verify the maturity of training labels after replacing the built-in classifier.
 
@@ -213,6 +467,44 @@ def check_forecast_labels(scope: Scope, prices: pd.DataFrame, evidence: bytes) -
             f"最后信号日 {dates.max().date()}，最晚兑现日 {last.date()}，样本截至 {scope.end}"
         )
     return "。".join(notes)
+
+
+def prediction_boundaries(scope: Scope, prices: pd.DataFrame, folds: pd.DataFrame) -> list[dict]:
+    """Check expanding windows and produce a compact timeline for each fold.
+
+    Args:
+        scope: Single-stock evaluation period and trading-day horizon.
+        prices: Frozen quote history [sessions, fields], including warmup.
+        folds: Recorded split metadata [folds, fields].
+
+    Returns:
+        Verified ISO dates and counts, without individual observations.
+    """
+    history = price_history(prices, scope.start, scope.end)
+    eligible = price_volume_features(history).loc[history["tradable"]].dropna().index
+    # Label maturity follows the full exchange calendar, even across gaps in features.
+    maturity = history.index.to_series().shift(-scope.horizon).loc[eligible].dropna()
+    boundaries: list[dict] = []
+    for fold in folds.itertuples():
+        candidates = maturity.loc[maturity.index < fold.test_start_date]
+        training = candidates.loc[candidates < fold.test_start_date]
+        _require(
+            len(training) == fold.n_train
+            and not training.empty
+            and training.index[-1] == fold.train_end_date
+            and training.max() == fold.train_label_end,
+            "训练样本量或标签截止日与可用历史不一致",
+        )
+        boundaries.append({
+            "fold": fold.fold,
+            "train_start": training.index[0].date().isoformat(),
+            "train_end": fold.train_end_date.date().isoformat(),
+            "label_end": fold.train_label_end.date().isoformat(),
+            "test_start": fold.test_start_date.date().isoformat(),
+            "test_end": fold.test_end_date.date().isoformat(),
+            "purged": len(candidates) - len(training),
+        })
+    return boundaries
 
 
 def check_prediction(scope: Scope, prices: pd.DataFrame, tables: Tables) -> str:

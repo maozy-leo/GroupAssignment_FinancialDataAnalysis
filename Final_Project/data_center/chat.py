@@ -12,13 +12,15 @@ from dash.development.base_component import Component
 from dash.exceptions import PreventUpdate
 from flask import Response, abort
 
+from workspace import ARTIFACT_FORMATS
+
 from .chat_results import (
-    ARTIFACT_FORMATS,
     IDENTIFIER,
     report_filename,
     state_badge,
     transcript,
 )
+from .model_settings import register_model_settings
 from .runtime import DataCenter
 
 if TYPE_CHECKING:
@@ -102,7 +104,7 @@ def _history(threads: list[dict[str, str]], current: str | None) -> list[Compone
         Links to resumable conversations, or an empty state.
     """
     if not threads:
-        return [html.P("发送问题后，对话会自动保存在这里。", className="chat-no-history")]
+        return [html.P("发送问题后自动保存对话", className="chat-no-history")]
     return [_history_entry(thread, current) for thread in threads]
 
 
@@ -172,8 +174,8 @@ def _sidebar(
 
 def _welcome() -> html.Div:
     return html.Div([
-        html.I(className="chat-glyph", **{"aria-hidden": "true"}),
-        html.H2("想验证什么研究假设？"),
+        html.Div(html.I(className="chat-glyph"), className="chat-signal", **{"aria-hidden": "true"}),
+        html.H2("想计算什么，或做什么实验？"),
     ], className="chat-welcome")
 
 
@@ -193,7 +195,7 @@ def _composer(draft: str, running: bool) -> Component:
             dcc.Textarea(
                 id="chat-question",
                 title="研究问题",
-                placeholder="输入研究问题，或对上次的结果继续追问…",
+                placeholder="描述计算要求、实验条件，或继续追问…",
                 rows=2,
                 value=draft,
                 maxLength=4000,
@@ -214,7 +216,6 @@ def _composer(draft: str, running: bool) -> Component:
                 ),
             ], className="chat-actions"),
         ], className="chat-composer"),
-        html.P("启用模型时，问题、本对话上下文与研究摘要会发送到所配置的模型服务。原始行情留在本机。"),
     ], className="chat-footer")
 
 
@@ -336,6 +337,7 @@ def register_chat(app: Dash, center: DataCenter) -> None:
     Returns:
         None. Installs Dash callbacks and Flask handlers.
     """
+    models = register_model_settings(app)
     app.server.add_url_rule(
         "/research/artifacts/<conversation>/<identifier>",
         view_func=_serve_artifact,
@@ -425,8 +427,9 @@ def register_chat(app: Dash, center: DataCenter) -> None:
             question: Current editor content.
 
         Returns:
-            Optional new URL, refresh marker, draft text and inline feedback.
+            Optional navigation, refresh marker, draft and feedback.
         """
+        options = models.current()
         try:
             _validate_selection(current)
             if ctx.triggered_id == "chat-stop" and cancel and current:
@@ -439,13 +442,21 @@ def register_chat(app: Dash, center: DataCenter) -> None:
                 raise ValueError("请输入 1 至 4000 字的研究问题。")
             if center.status.running:
                 raise ValueError("行情正在同步，请稍后重试。")
+            if options and not current:
+                # Reject invalid overrides before creating an empty history entry.
+                from orchestration.model import Model
+
+                Model(**options)
             conversation = current or _chat().create()
-            revision = _chat().submit(conversation, question.strip())
+            revision = _chat().submit(conversation, question.strip(), **options)
             if current:
                 return no_update, revision, "", ""
             return _url(conversation), no_update, "", ""
         except ValueError as error:
-            return no_update, no_update, no_update, str(error)
+            notice = str(error)
+            if any(value in notice for value in options.values()):
+                notice = "请检查模型设置。"
+            return no_update, no_update, no_update, notice
         except (OSError, RuntimeError):
             return no_update, no_update, no_update, "研究服务暂不可用，请稍后重试。"
 

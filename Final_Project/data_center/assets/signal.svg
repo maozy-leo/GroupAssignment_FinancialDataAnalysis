@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 116" fill="none">
+  <defs>
+    <linearGradient id="fade">
+      <stop stop-color="#10aa93" stop-opacity="0"/>
+      <stop offset=".22" stop-color="#10aa93" stop-opacity=".5"/>
+      <stop offset=".42" stop-color="#10aa93" stop-opacity=".23"/>
+      <stop offset=".58" stop-color="#10aa93" stop-opacity=".23"/>
+      <stop offset=".78" stop-color="#10aa93" stop-opacity=".5"/>
+      <stop offset="1" stop-color="#10aa93" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="light">
+      <stop stop-color="#baf3e5" stop-opacity=".7"/>
+      <stop offset="1" stop-color="#baf3e5" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" width="12" height="12" patternUnits="userSpaceOnUse">
+      <circle cx="6" cy="6" r=".8" fill="#478d96" opacity=".22"/>
+    </pattern>
+    <path id="wave" d="M0 60C50 60 52 86 92 86S146 18 180 18S215 58 240 58S282 91 316 91S360 31 394 31S434 60 480 60"/>
+    <g id="ribbon">
+      <use href="#wave"/>
+      <use href="#wave" transform="translate(0 6) scale(1 .9)"/>
+      <use href="#wave" transform="translate(0 12) scale(1 .8)"/>
+      <use href="#wave" transform="translate(0 18) scale(1 .7)"/>
+      <use href="#wave" transform="translate(0 24) scale(1 .6)"/>
+      <use href="#wave" transform="translate(0 30) scale(1 .5)"/>
+      <use href="#wave" transform="translate(0 36) scale(1 .4)"/>
+    </g>
+  </defs>
+  <ellipse cx="240" cy="58" rx="178" ry="58" fill="url(#light)"/>
+  <ellipse cx="240" cy="58" rx="187" ry="55" fill="url(#grid)"/>
+  <g stroke="url(#fade)" stroke-width=".95">
+    <use href="#ribbon"/>
+    <use href="#ribbon" transform="rotate(180 240 57)" opacity=".65"/>
+  </g>
+  <g fill="#fff" stroke="#4cb9a6" stroke-width="1.6">
+    <circle cx="92" cy="86" r="3"/>
+    <circle cx="180" cy="18" r="2.3"/>
+    <circle cx="316" cy="91" r="2.3"/>
+    <circle cx="394" cy="31" r="3"/>
+  </g>
+</svg>

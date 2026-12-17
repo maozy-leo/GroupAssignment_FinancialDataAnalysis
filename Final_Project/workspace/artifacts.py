@@ -12,10 +12,7 @@ from uuid import uuid4
 import duckdb
 import pandas as pd
 
-from . import Workspace
-
-
-FORMATS = {"parquet", "png", "csv", "json", "md", "txt", "py"}
+from . import ARTIFACT_FORMATS, Workspace
 
 
 def _digest(path: Path) -> str:
@@ -35,7 +32,7 @@ def object_name(digest: str, extension: str) -> str:
     """
     if not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest):
         raise ValueError("无效的研究产物编号")
-    if not isinstance(extension, str) or extension not in FORMATS:
+    if not isinstance(extension, str) or extension not in ARTIFACT_FORMATS:
         raise ValueError("不支持该产物格式")
     return f"{digest}.{extension}"
 
@@ -176,7 +173,7 @@ class ArtifactContext:
         Returns:
             Reference for the output manifest.
         """
-        if extension not in FORMATS - {"parquet"} or len(content) > 16 * 1024**2:
+        if extension not in ARTIFACT_FORMATS - {"parquet"} or len(content) > 16 * 1024**2:
             raise ValueError("文件格式或大小超出研究产物限制")
         if extension == "png" and not content.startswith(b"\x89PNG\r\n\x1a\n"):
             raise ValueError("无效的 PNG 图片")

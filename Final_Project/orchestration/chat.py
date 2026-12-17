@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import CancelledError, ThreadPoolExecutor
+from copy import copy
 from dataclasses import dataclass
 from functools import partial
 import logging
@@ -10,20 +11,24 @@ from pathlib import Path
 import re
 
 import pandas as pd
+from pydantic import ValidationError
 
 from workspace import DEFAULT_HOME, Workspace
 from workspace.artifacts import ArtifactContext
 from workspace.conversations import ConversationStore, stop_tasks
 
-from .assessment import Commentary, ReportAgent, ReviewerAgent, summaries
-from .coding import nominate
+from .assessment import ReportAgent, ReviewerAgent, summaries
+from .budget import Budget
+from .cycle import ResearchCycle, check_execution, eligible
 from .design import CHANGE_VALUE, Design, PlannerAgent
+from .findings import ReportEvidence, ReportSelection, qualitative
+from .inquiry import direct
 from .model import Model
+from .report_tables import render_sections
 from .scheduler import Scheduler
 
 
 RUNS = ThreadPoolExecutor(max_workers=2, thread_name_prefix="conversation")
-MAX_ROUNDS = 2
 LOGGER = logging.getLogger(__name__)
 
 
@@ -42,12 +47,12 @@ NEW_EXPERIMENT = re.compile(
 ORDINAL = re.compile(r"第\s*([一二两三四五六七八九十]|\d+)\s*[次轮份]")
 
 
-def _followup(question: str) -> bool:
+def _followup(question: str, has_prior: bool = True) -> bool:
     if NEW_EXPERIMENT.search(question):
         return False
     if re.search(r"上次|刚才|这次", question) or ORDINAL.search(question):
         return True
-    if re.search(r"\d{6}|近.+年|\d{4}-|\d+/\d+|改|换|回测|比较", question):
+    if not has_prior or re.search(r"\d{6}|近.+年|\d{4}-|\d+/\d+|改|换|回测|比较", question):
         return False
     return bool(re.search(r"哪天|哪一天|何时|什么时候|为什么|解释|如何理解|多少|刚才|结论|依据", question))
 
@@ -120,17 +125,41 @@ def _answer(
         if len(lines) > 2:
             return "\n".join(lines)
 
+    evidence = summaries(prior["tasks"])
+    sources = ReportEvidence({prior.get("study_number"): evidence})
+    comparisons = []
+    if any(item["tool"] == "transaction_cost_test" for item in evidence):
+        comparisons = render_sections([
+            {**task, "results": costs} for task in prior["tasks"]
+            if (costs := [item for item in task["results"] if item["tool"] == "transaction_cost_test"])
+        ])
     response = model.decide(
         "Research",
-        "仅基于已有结果回答追问，信息不足时说明缺少什么。不要添加链接或图片。",
-        {"question": question, "evidence": summaries(prior["tasks"]), "review": prior["review"]},
-        Commentary,
+        "仅基于已有结果回答追问，信息不足时说明缺少什么。不要添加链接或图片。"
+        "需要数值时在 highlights 选择 sources 内的 source 整数及 metric 键名。系统引用原始数值。"
+        "若涉及成本，系统将另附本地核算表。text 只解释局限与口径，不复述数字或排序。"
+        "本轮只回答追问，suggestions 留空。",
+        {
+            "question": question,
+            "evidence": evidence,
+            "review": prior["review"],
+            "comparisons": comparisons,
+            "sources": sources.catalog(),
+        },
+        ReportSelection,
     )
-    if response:
-        lines.append(response.text)
-    else:
+    observations = sources.headlines(question, response)
+    explanation = qualitative(response.text) if response else ""
+    if comparisons and re.search("成本|摩擦|滑点|佣金", question):
+        lines.extend(comparisons)
+        lines.extend(dict.fromkeys(note for item in evidence for note in item["warnings"]))
+    elif observations:
+        lines.extend(f"- {value}" for value in observations)
+    elif not explanation:
         lines.append("以下是已核验的结果摘要。只有已计算的指标可供核对。")
-        lines.append(prior["content"])
+        lines.append(prior["content"].partition("\n### 后续研究建议\n")[0])
+    if explanation:
+        lines.extend(["", explanation])
     return "\n".join(lines)
 
 
@@ -175,7 +204,6 @@ class ResearchAgent:
         self.model = model
         self.store = store
         self.planner = PlannerAgent(model)
-        self.reviewer = ReviewerAgent(model)
         self.reporter = ReportAgent(model)
 
 
@@ -192,19 +220,58 @@ class ResearchAgent:
         messages = self.store.get(conversation_id)["messages"]
         question = messages[-2]["content"]
         studies = [
-            item for item in messages[:-2]
+            eligible(item) for item in messages[:-2]
             if item.get("status") == "succeeded" and item.get("design")
         ]
-        references = _references(question)
+        if len(messages) >= 4 and messages[-3].get("clarification"):
+            question = f"{messages[-3]['clarification']}\n{question}"[-4000:]
+        questions = {item["run_id"]: item["content"] for item in messages if item["role"] == "user"}
+        direction = None
+        if getattr(self.model, "enabled", False) is True:
+            history = [
+                {
+                    "number": number,
+                    "question": questions[item["run_id"]][:600],
+                    "methods": list(dict.fromkeys(
+                        task["goal"] for task in item["tasks"] if task["objective"] != "prepare"
+                    ))[:6],
+                }
+                for number, item in enumerate(studies, 1)
+            ]
+            direction = direct(self.model, question, history[-12:])
+            if direction.action in {"clarify", "stop"}:
+                if direction.action == "clarify":
+                    reply["clarification"] = question
+                return direction.message
+        references = list(dict.fromkeys(direction.references)) if direction else _references(question)
+        # A request to explain one previous result is an evidence lookup.
+        # Comparing several strategies within that result does not add studies.
+        if (
+            direction and direction.action in {"answer", "summary"}
+            and _followup(question, bool(studies))
+            and re.search("解释|为什么|如何理解", question)
+            and not re.search("汇总|综合|总结|报告|前两次|多次|所有研究", question)
+        ):
+            explicit = _references(question)
+            if len(explicit) == 1 or (not explicit and "上次" in question):
+                references = explicit
+                direction = direction.model_copy(update={"action": "answer"})
         if any(number < 1 or number > len(studies) for number in references):
             return f"本对话目前有 {len(studies)} 次已通过审查的研究，请核对序号。"
         latest = references[0] - 1 if references else -1
         reviewed = studies[latest] if studies else None
-        if _is_summary(question) or (len(references) > 1 and not NEW_EXPERIMENT.search(question)):
+        if direction:
+            is_summary = direction.action == "summary" or (
+                direction.action == "answer" and len(references) > 1
+            )
+        else:
+            is_summary = _is_summary(question) or (
+                len(references) > 1 and not NEW_EXPERIMENT.search(question)
+            )
+        if is_summary:
             if not studies:
                 return "本对话还没有可汇总的研究。请先给出研究问题和样本范围。"
             selected = references or list(range(1, len(studies) + 1))
-            questions = {item["run_id"]: item["content"] for item in messages if item["role"] == "user"}
             sources = {}
             for number in selected:
                 study = studies[number - 1]
@@ -215,7 +282,10 @@ class ResearchAgent:
                 sources,
                 question,
             )
-        if _followup(question):
+        is_followup = (
+            direction.action == "answer" if direction else _followup(question, bool(studies))
+        )
+        if is_followup:
             if not reviewed:
                 return "本对话还没有可核对的研究。请先给出标的、区间和研究问题。"
             reply["based_on"] = reviewed["run_id"]
@@ -226,24 +296,34 @@ class ResearchAgent:
                 self.model,
             )
         if question.strip(" ！。？!?.") in {"你好", "帮助", "你能做什么", "hi", "hello"}:
-            return "可以研究行情、策略、因子、组合风险和事件。试试 **回测贵州茅台近三年的双均线策略**。"
+            return "请说明标的、区间和需要的结果。我可以计算指标、设计并执行实验、核对结果，或汇总本对话的研究报告。"
 
+        reply["study_number"] = len(studies) + 1
         previous = reviewed["design"] if reviewed else {}
         if not references and re.search("重试|再试一次", question) and len(messages) >= 4:
             previous = messages[-3].get("design", previous)
-        if len(messages) >= 4 and messages[-3].get("clarification"):
-            question = f"{messages[-3]['clarification']}\n{question}"[-4000:]
+        if direction and direction.proposal:
+            cycle = ResearchCycle(
+                self.workspace,
+                self.model,
+                self.store,
+                conversation_id,
+                reply,
+                question,
+            )
+            return cycle.run(direction.proposal, previous, reviewed)
         try:
-            design, source = self.planner.plan(question, previous)
+            design = self.planner.plan(question, previous)
         except ValueError as error:
             if "请提供股票池" in str(error) or "DID 需要" in str(error):
+                reply.pop("study_number", None)
                 reply["clarification"] = question
                 return "请补充处理组、对照组和干预日期。" if "DID" in str(error) else (
-                    "请补充要研究的证券代码或简称，例如 **600519.SH、000858.SZ**。"
+                    "请补充要研究的证券代码或简称。"
                 )
             raise
-        reply.update(design=design.model_dump(), planner=source)
-        return self._study(conversation_id, reply, StudyInput(design, question, reviewed))
+        reply.update(design=design.model_dump(), planner="本地规划")
+        return self._offline_study(conversation_id, reply, StudyInput(design, question, reviewed))
 
 
     def _final_report(
@@ -253,11 +333,11 @@ class ResearchAgent:
         sources: dict[int, dict],
         question: str,
     ) -> str:
-        """Verify all selected evidence before publishing an immutable Markdown report.
+        """Verify the selected evidence before composing a combined report.
 
         Args:
             conversation_id: Current conversation with an active exchange.
-            reply: In-progress response receiving source IDs and a file grant.
+            reply: In-progress response receiving source IDs and suggestions.
             sources: Only previously reviewed studies from this conversation.
             question: Current request for a synthesis.
 
@@ -272,15 +352,11 @@ class ResearchAgent:
         for digest in dict.fromkeys(ref["id"] for ref in refs):
             context.read_file(digest)
         reply["review"].append(f"已复核 {len(sources)} 次研究的文件完整性，仅使用本对话已通过审查的结果。")
-        content = self.reporter.combine(question, sources)
-        if self.store.cancelled(conversation_id):
-            raise CancelledError
-        reply["artifacts"].append(context.save_artifact("final_report", content.encode(), "md"))
-        return content
+        return self.reporter.combine(question, sources, reply)
 
 
-    def _study(self, conversation_id: str, reply: dict, study: StudyInput) -> str:
-        """Schedule a research plan and allow independent review before reporting.
+    def _offline_study(self, conversation_id: str, reply: dict, study: StudyInput) -> str:
+        """Check built-in results locally, including any requested cost supplement.
 
         Args:
             conversation_id: Current conversation.
@@ -301,46 +377,36 @@ class ResearchAgent:
         )
         if reviewed and not re.search("重新取数|刷新数据|最新数据", question):
             scheduler.pin(reviewed)
-        for number in range(1, MAX_ROUNDS + 1):
+        number = 1
+        while True:
             scheduler.run(
                 design,
                 question,
                 reply,
                 number,
             )
-            failures = [node for node in reply["tasks"] if node["status"] == "FAILED"]
-            if failures:
-                task = failures[0]
-                error = task["results"][-1]["error"] if task["results"] else {}
-                detail = error.get("message", task.get("error", "缺少计算结果"))
-                raise ValueError(f"{task['goal']}。{detail}")
+            check_execution(reply["tasks"])
             reply["content"] = "正在审查数据、计算与方法…"
             checkpoint()
             context = ArtifactContext(self.workspace, reply["artifacts"], run_id=reply["run_id"])
-            decision = self.reviewer.review(
-                question,
-                reply,
-                context,
-                prior=reviewed,
-            )
-            reply["review"].append(decision.note)
+            if ReviewerAgent.inspect(reply, context):
+                raise ValueError("离线模式无法独立复核自定义代码")
             if cancelled():
                 raise CancelledError
-            if decision.supplement and number < MAX_ROUNDS:
+
+            completed = {node["objective"] for node in reply["tasks"]}
+            if (
+                number == 1
+                and "backtest" in completed
+                and "costs" not in completed
+                and re.search("摩擦|成本翻倍", question)
+            ):
+                reply["review"].append("需补充交易成本压力检验")
                 scheduler.pin(reply)
-                design = self.planner.compose(design.scope, [decision.supplement], question)
+                design = self.planner.compose(design.scope, ["costs"], question)
+                number += 1
                 continue
-            if not decision.approved or decision.supplement:
-                raise ValueError(f"审查尚未通过。{decision.note}")
-            for task in reply["tasks"]:
-                for item in task["results"]:
-                    if item["tool"] == "execute_python":
-                        ref = nominate(item, context, reply["review"])
-                        reply["artifacts"].append(ref)
-                        item["artifacts"].append(ref)
-                        item["summary"] = "自定义算法已通过测试与研究审查，候选工具待人工审核"
             return self.reporter.write(question, design.scope, reply)
-        raise ValueError("已达到本次补充实验上限")
 
 
 class ChatService:
@@ -349,6 +415,7 @@ class ChatService:
     def __init__(self, home: Path = DEFAULT_HOME, model: Model | None = None) -> None:
         self.workspace = Workspace(home)
         self.store = ConversationStore(self.workspace.database)
+        self._injected_model = model
         self.agent = ResearchAgent(self.workspace, model or Model(), self.store)
 
 
@@ -431,18 +498,37 @@ class ChatService:
         return ArtifactContext(self.workspace, grants).read_file(artifact_id)
 
 
-    def submit(self, conversation_id: str, text: str) -> str:
+    def submit(
+        self,
+        conversation_id: str,
+        text: str,
+        *,
+        api_key: str = "",
+        model_name: str = "",
+    ) -> str:
         """Reserve a conversation and schedule a background exchange.
 
         Args:
             conversation_id: Existing conversation to continue.
             text: User's research question.
+            api_key: Optional DeepSeek credential held only during this request.
+            model_name: Optional DeepSeek model override for this request.
 
         Returns:
             Exchange run ID, immediately available for polling.
         """
+        # The web service outlives edits to .env. Resolve both defaults at
+        # submission time and keep the resulting model fixed for the whole run.
+        model = self._injected_model
+        if model is None or api_key or model_name:
+            model = Model(api_key, model_name)
         reply = self.store.begin(conversation_id, text)
-        RUNS.submit(self._respond, conversation_id, reply)
+        RUNS.submit(
+            self._respond,
+            conversation_id,
+            reply,
+            model,
+        )
         return reply["run_id"]
 
 
@@ -457,23 +543,50 @@ class ChatService:
             Final assistant message, including failures.
         """
         reply = self.store.begin(conversation_id, text)
-        self._respond(conversation_id, reply)
+        self._respond(conversation_id, reply, self.agent.model)
         return reply
 
 
-    def _respond(self, conversation_id: str, reply: dict) -> None:
+    def _respond(
+        self,
+        conversation_id: str,
+        reply: dict,
+        model: Model,
+    ) -> None:
         try:
-            content = self.agent.respond(conversation_id, reply)
+            if getattr(model, "enabled", False) is True:
+                model = copy(model)
+                model.budget = Budget(model.limits, partial(self.store.cancelled, conversation_id))
+            agent = self.agent
+            if model is not agent.model:
+                agent = ResearchAgent(self.workspace, model, self.store)
+            content = agent.respond(conversation_id, reply)
             if self.store.cancelled(conversation_id):
                 raise CancelledError
+            if reply.get("design") or reply.get("source_runs"):
+                context = ArtifactContext(self.workspace, reply["artifacts"], run_id=reply["run_id"])
+                report = context.save_artifact("final_report", content.encode(), "md")
+                reply["artifacts"].append(report)
             reply.update(status="succeeded", content=content)
         except CancelledError:
             reply.update(status="cancelled", content="本轮研究已取消，已完成的任务仍可复查。")
+        except ValidationError as error:
+            diagnostic = error.errors(include_input=False, include_url=False)[0]
+            reason = diagnostic["msg"].removeprefix("Value error, ")
+            reply.update(status="failed", content=f"研究参数未通过校验。{reason}")
+            if state := reply.get("research_state"):
+                state["stop_reason"] = reply["content"]
         except (ValueError, FileNotFoundError) as error:
             reply.update(status="failed", content=f"研究未完成。{error}")
         except Exception:
             LOGGER.exception("Research exchange failed, run %s", reply["run_id"])
             reply.update(status="failed", content="研究进程异常，已保留运行记录。")
         finally:
+            state = reply.get("research_state")
+            if reply["status"] != "succeeded":
+                reply.pop("suggestions", None)
+                reply.pop("study_number", None)
+                if state:
+                    state["stop_reason"] = state["stop_reason"] or reply["content"]
             stop_tasks(reply, reply["status"])
             self.store.save(conversation_id, reply)

@@ -43,9 +43,12 @@ class Allocation(Selection):
         if set(self.weights) != set(symbols):
             raise ValueError("weights 必须恰好覆盖股票池中的每个标的")
         weights = pd.Series(self.weights, dtype=float).reindex(symbols)
-        if weights.lt(0).any() or abs(weights.sum() - 1) > 1e-9:
+        total = weights.sum()
+        if weights.lt(0).any() or abs(total - 1) > 1e-9:
             raise ValueError("weights 必须非负且合计为 1")
-        return weights
+        # Decimal representations of fractions such as 1/6 can exceed 100%
+        # by a few parts in 10^10. Remove only the accepted rounding residue.
+        return weights / total
 
 
 class Optimization(Selection):
