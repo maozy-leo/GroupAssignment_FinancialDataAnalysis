@@ -15,7 +15,6 @@ from research_tools.contracts import StrictModel, Variant
 from research_tools.strategies import Multiplier
 
 from .model import Model
-from .planner import _local, _resolve_symbol
 
 
 Strategy = Literal["moving_average_cross", "momentum", "buy_and_hold"]
@@ -178,6 +177,25 @@ GOALS = {
 }
 
 
+def _resolve_symbol(symbol: str) -> str:
+    """Resolve a ticker or security name to one exchange-qualified symbol.
+
+    Args:
+        symbol: Ticker with optional exchange or a stock name from market data.
+
+    Returns:
+        Unique SH or SZ symbol. Ambiguous matches raise a ValueError.
+    """
+    symbol = symbol.strip().upper()
+    if re.fullmatch(r"\d{6}\.(?:SH|SZ)", symbol):
+        return symbol
+    rows = MarketDataStore().search(symbol)
+    exact = [row for row in rows if symbol in (row["symbol"][:6], row["name"].upper())]
+    if len(exact or rows) != 1:
+        raise ValueError(f"无法唯一识别证券 {symbol}，请使用带交易所的沪深股票代码")
+    return (exact or rows)[0]["symbol"]
+
+
 def _symbols(text: str) -> list[str]:
     """Resolve explicit codes and known security names in order of appearance.
 
@@ -249,6 +267,33 @@ def _objectives(text: str, previous: list[Objective]) -> list[Objective]:
     return goals or previous or ["performance"]
 
 
+def _date_range_options(text: str, cutoff: str) -> dict[str, str]:
+    """Read an explicit or relative evaluation interval for the Planner Agent.
+
+    Args:
+        text: Question after removing a separate intervention date.
+        cutoff: Most recent available market session in YYYY-MM-DD format.
+
+    Returns:
+        Explicit date fields to merge into the conversation's research scope.
+    """
+    options: dict[str, str] = {}
+    dates = re.findall(r"\d{4}-\d{2}-\d{2}", text)
+    if dates:
+        options["start"] = dates[0]
+    if len(dates) >= 2:
+        options["end"] = dates[1]
+    if match := re.search(r"近([一二两三四五]|[0-9]+)年", text):
+        digits = "一二三四五"
+        token = match[1].replace("两", "二")
+        years = int(token) if token.isdigit() else digits.index(token) + 1
+        if not 1 <= years <= 100:
+            raise ValueError("近几年应为 1 至 100 的整数")
+        options["start"] = (pd.Timestamp(cutoff) - pd.DateOffset(years=years)).date().isoformat()
+        options["end"] = cutoff
+    return options
+
+
 def _study_options(text: str) -> dict:
     """Extract numerical grids and holdout constraints stated in a question.
 
@@ -258,7 +303,16 @@ def _study_options(text: str) -> dict:
     Returns:
         Only explicit fields, suitable for merging with an earlier design.
     """
-    options = {}
+    options: dict = {}
+    for label, field in (
+        ("滑点", "slippage"),
+        ("佣金", "commission"),
+        ("(?:卖出税费|印花税)", "sell_tax"),
+    ):
+        pattern = label + r"\s*(?:改为|改成|调整到|调整为|设为|为)?\s*(\d+(?:\.\d+)?)\s*(?:bp|个?基点)"
+        if cost := re.search(pattern, text, re.I):
+            options[field] = float(cost[1]) / 10000
+
     separator = r"\s*(?:、|,|，|和|及|与)\s*"
     number = r"\d+(?:\.\d+)?"
     costs = re.search(
@@ -274,6 +328,11 @@ def _study_options(text: str) -> dict:
         options["horizons"] = days
         if days[0] <= 30:
             options["horizon"] = days[0]
+    elif "预测" in text and (period := re.search(r"(\d+)\s*个?(?:交易)?[日天]", text)):
+        options["horizon"] = int(period[1])
+    if "戴帽" in text or "摘帽" in text:
+        if window := re.search(r"(\d+)\s*个?(?:交易)?[日天]", text):
+            options["window"] = int(window[1])
     if "因子" in text and (groups := re.search(r"(\d+|[二三四五六七八九十])\s*组", text)):
         token = groups[1]
         options["groups"] = int(token) if token.isdigit() else "一二三四五六七八九十".index(token) + 1
@@ -303,12 +362,8 @@ def _local_scope(text: str, previous: dict, cutoff: str) -> Scope:
     intervention = re.search(rf"(?:干预|政策|事件)(?:日期|日|时间)?[为是：:\s]*({date_pattern})", text)
     if intervention:
         settings["intervention_date"] = intervention[1]
-    try:
-        patch = _local(text.replace(intervention[0], "") if intervention else text, cutoff)
-    except ValueError as error:
-        if "无法识别" not in str(error):
-            raise
-        patch = {}
+        text = text.replace(intervention[0], "")
+    settings.update(_date_range_options(text, cutoff))
     symbols = _symbols(text)
     if symbols:
         if re.search("加入|增加|加上", text):
@@ -321,18 +376,15 @@ def _local_scope(text: str, previous: dict, cutoff: str) -> Scope:
             settings["sample_size"] = int(size[1])
     if treatment := re.search(r"处理组[为是：:\s]*([^，,。\n]+)", text):
         settings["treated_symbols"] = _symbols(treatment[1])
-    for key in ("start", "end", "variants", "horizon", "window"):
-        if key in patch:
-            settings[key] = patch[key]
     settings.setdefault("end", cutoff)
     default_start = pd.Timestamp(settings["end"]) - pd.DateOffset(years=2)
     settings.setdefault("start", default_start.date().isoformat())
-    for key in ("commission", "slippage", "sell_tax"):
-        if f"{key}_bps" in patch:
-            settings[key] = patch[f"{key}_bps"] / 10000
     if match := re.search(r"(\d+)\s*日动量", text):
         settings["lookback"] = int(match[1])
-    if "均线" in text or "variants" in patch:
+    pairs = re.findall(r"(?<!\d)(\d{1,3})\s*[/／]\s*(\d{1,4})(?!\d)", text)
+    if pairs:
+        settings["variants"] = [Variant(fast=int(fast), slow=int(slow)) for fast, slow in pairs]
+    if "均线" in text or pairs:
         settings["strategy"] = "moving_average_cross"
     elif "动量" in text:
         settings["strategy"] = "momentum"
@@ -376,13 +428,6 @@ def _bind_assumptions(question: str, scope: Scope, inferred: Design) -> Design:
         protected.add("variants")
     if re.search(r"\d+\s*日动量", question):
         protected.add("lookback")
-    for label, key in (
-        ("滑点", "slippage"),
-        ("佣金", "commission"),
-        ("(?:卖出税费|印花税)", "sell_tax"),
-    ):
-        if re.search(label + r"[^，。]*\d+(?:\.\d+)?\s*(?:bp|个?基点)", question, re.I):
-            protected.add(key)
     overrides = inferred.scope.model_dump(include=fields - protected)
     bound = Scope.model_validate({**scope.model_dump(), **overrides})
     return Design(scope=bound, tasks=inferred.tasks)

@@ -7,12 +7,18 @@ from pathlib import Path
 import re
 from uuid import uuid4
 
+import duckdb
 import pandas as pd
 
-from . import Workspace, _digest
+from . import Workspace
 
 
 FORMATS = {"parquet", "png", "csv", "json", "txt", "py"}
+
+
+def _digest(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 class ArtifactContext:
@@ -60,7 +66,9 @@ class ArtifactContext:
         """
         if self.refs.get(artifact_id, {}).get("format") != "parquet":
             raise ValueError("该表不属于本任务或格式错误")
-        return self.workspace.read({"sha256": artifact_id})
+        path = self._checked_path(artifact_id)
+        with duckdb.connect() as connection:
+            return connection.read_parquet(str(path)).df()
 
 
     def save_table(self, name: str, frame: pd.DataFrame) -> str:
@@ -73,7 +81,15 @@ class ArtifactContext:
         Returns:
             SHA-256 of the persisted Parquet bytes.
         """
-        digest = self.workspace.publish({name: frame})[name]["sha256"]
+        temporary = self.workspace.objects / f"{uuid4().hex}.part"
+        try:
+            with duckdb.connect() as connection:
+                connection.from_df(frame).write_parquet(str(temporary))
+            digest = _digest(temporary)
+            temporary.replace(self.workspace.objects / f"{digest}.parquet")
+        finally:
+            temporary.unlink(missing_ok=True)
+
         self.refs[digest] = {"id": digest, "type": name, "format": "parquet"}
         return digest
 

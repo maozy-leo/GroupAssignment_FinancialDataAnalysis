@@ -11,7 +11,13 @@ from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 
-from . import _alive
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
 
 
 def _now() -> str:

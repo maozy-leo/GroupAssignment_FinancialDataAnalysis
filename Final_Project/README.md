@@ -1,6 +1,6 @@
 # 金融研究工作台
 
-在[智能研究](http://127.0.0.1:8050/?view=research)中输入研究问题，查看计算过程、报告、图表和原始结果文件。每段对话有独立的参数和实验记录。市场、行业、个股页面及手动同步入口仍由行情中心提供。
+网页和命令行共用一套多 Agent 研究流程。在[智能研究](http://127.0.0.1:8050/?view=research)中输入研究问题，查看计算过程、报告、图表和原始结果文件。每段对话有独立的参数和实验记录。市场、行业、个股页面及手动同步入口仍由行情中心提供。
 
 ## 启动
 
@@ -14,7 +14,7 @@ python -m pip install -r requirements.txt
 python -m data_center.app
 ~~~
 
-本机已有课程环境时，在 `Final_Project/` 可直接用 `../../.venv/bin/python -m data_center.app`。打开 [行情中心](http://127.0.0.1:8050/)、[智能研究](http://127.0.0.1:8050/?view=research) 或 [参数研究](http://127.0.0.1:8050/?view=research&mode=form)。
+本机已有课程环境时，在 `Final_Project/` 可直接用 `../../.venv/bin/python -m data_center.app`。打开 [行情中心](http://127.0.0.1:8050/)或[智能研究](http://127.0.0.1:8050/?view=research)。
 
 ## 第一次研究
 
@@ -43,20 +43,28 @@ docker build -f execution/Dockerfile -t financial-research-worker:1 .
 
 每个任务只读挂载脚本、测试和已授权行情切片，容器无外部网络。测试与正式执行各用一个新容器。详见[执行环境与权限](docs/README.md#隔离执行)。
 
-## 命令行与测试
+## 命令行对话
+
+在 `Final_Project/` 运行以下命令。网页和命令行都通过 [ChatService](orchestration/chat.py) 运行研究，可在两端继续同一段对话。
 
 ~~~bash
-python research.py --catalog
-python research.py --request docs/examples/backtest.request.json
-python research.py --chat "回测 600519.SH 近三年双均线"
+python research.py --chat "回测 600519.SH 近三年 20/120 双均线，滑点 2 个基点"
 python research.py --conversations
-python research.py --chat "最大回撤是哪天" --conversation "替换为上一步返回的对话ID"
-python research.py --request docs/examples/ma-compare.request.json
+python research.py --chat "最大回撤是哪天" --conversation "替换为首次回复中的 conversation_id"
+python research.py --chat "仅把滑点改为 5 个基点" --conversation "替换为同一 conversation_id"
+python research.py --catalog
+~~~
+
+`--chat` 默认创建新会话。指定 `--conversation` 可以追问已有结论或修改假设后重新研究。`--conversations` 列出本地会话，`--catalog` 只展示 Agent 可用的 [L2 工具及协议](docs/工具协议.md)。两条查询命令均不发起研究。
+
+## 回归测试
+
+~~~bash
 RESEARCH_OFFLINE=1 python -m unittest discover -s tests -v
 RESEARCH_OFFLINE=1 RUN_DOCKER_TESTS=1 python -m unittest discover -s tests -v
 ~~~
 
-新 L2 JSON 请求可直接提供股票池和区间。引用先前产物时请使用持有相应权限的 [Python 上下文](docs/工具协议.md)。旧表单的 `--plan`、`--history`、`--show` 保持兼容。默认测试不调用在线模型，Docker 集成测试需显式启用。需要真实行情的测试在缺库时跳过。
+默认测试不调用在线模型，缺少行情库时跳过依赖行情的用例。第二条命令启用真实 Docker 隔离测试，需要先构建当前版本的镜像。
 
 ### 真实模型端到端验收
 
@@ -93,5 +101,5 @@ python -m tests.live_e2e
 - [架构、七个角色、任务图与实验记录](docs/README.md)
 - [Financial Core 函数、时序和 Notebook 示例](financial_core/README.md)
 - [研究工具清单、调用与错误协议](docs/工具协议.md)
-- [对话与手动研究界面](docs/研究界面.md)
-- [数据与事件口径](docs/数据与事件.md) · [旧接口迁移](docs/复用与迁移.md)
+- [对话、参数设置与历史追问](docs/研究界面.md)
+- [数据与事件口径](docs/数据与事件.md)

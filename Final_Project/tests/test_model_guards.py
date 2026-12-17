@@ -14,10 +14,10 @@ from execution.sandbox import Script
 from orchestration.assessment import Commentary, ReportAgent, ReviewDecision, ReviewerAgent
 from orchestration.chat import _followup
 from orchestration.coding import _csv_rows, read_execution_log
-from orchestration.design import PlannerAgent, Scope, _bind_assumptions
+from orchestration.design import PlannerAgent, Scope, _bind_assumptions, _local_scope
 from orchestration.model import Model
-from orchestration.planner import _local
-from research_tools import ToolResult, Variant
+from research_tools import ToolResult
+from research_tools.contracts import Variant
 from workspace.artifacts import ArtifactContext
 
 
@@ -168,8 +168,9 @@ class PlanningGuards(TestCase):
         for phrase in ("这次把滑点调整到 9 个基点", "上次的滑点改为 9bp", "刚才的滑点设为 9 BP"):
             with self.subTest(phrase=phrase):
                 self.assertFalse(_followup(phrase))
-                patch_values = _local(f"600519.SH {phrase}", "2025-12-31")
-                self.assertEqual(patch_values["slippage_bps"], 9)
+                with patch("orchestration.design._symbols", return_value=[]):
+                    scope = _local_scope(phrase, {"universe": ["600519.SH"]}, "2025-12-31")
+                self.assertEqual(scope.slippage, 0.0009)
         self.assertTrue(_followup("上次回测的最大回撤是哪一天？"))
         self.assertTrue(_followup("刚才的滑点是多少？"))
 

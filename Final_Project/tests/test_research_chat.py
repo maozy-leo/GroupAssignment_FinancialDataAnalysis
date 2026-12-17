@@ -17,6 +17,7 @@ from orchestration.assessment import summaries
 from orchestration.design import Design, Scope, Task
 from orchestration.operators import Assignment, DataAgent, ToolAgent
 from research_tools import RESEARCH_REGISTRY, ToolResult
+from workspace.artifacts import ArtifactContext
 
 
 QUESTION = "回测 600519.SH 2024-01-02 至 2024-12-31 的 10/40 双均线策略"
@@ -93,6 +94,20 @@ class ResearchChatTests(unittest.TestCase):
         self.fail("对话未写入终态")
 
 
+    def test_named_stock_comparison_preserves_both_windows(self) -> None:
+        """Carry the requested stock, signal windows and fee into the comparison tool."""
+        question = "比较样本证券 20/120 和 10/60 双均线，滑点 3 个基点"
+        reply = self.service.run(self.thread, question)
+        self.assertEqual(reply["status"], "succeeded", reply["content"])
+        self.assertEqual(reply["design"]["scope"]["universe"], ["600519.SH"])
+        comparison = _result(reply, "compare_strategies")
+        inputs = comparison["provenance"]["parameters"]
+        self.assertEqual(inputs["execution"]["slippage"], 0.0003)
+        self.assertEqual(comparison["metrics"]["comparison_n"], 2)
+        for label in ("MA_20_120", "MA_10_60"):
+            self.assertIn(f"{label}_total_return", comparison["metrics"])
+
+
     def test_reload_followup_and_isolation(self) -> None:
         """Continue a saved study, retaining immutable history and thread-specific grants."""
         original = self.service.run(self.thread, QUESTION)
@@ -124,7 +139,7 @@ class ResearchChatTests(unittest.TestCase):
         self.assertEqual(followup["based_on"], original["run_id"])
         self.assertFalse(followup["tasks"])
         ledger_id = _artifact(original, "equity_curve")
-        ledger = resumed.workspace.read({"sha256": ledger_id})
+        ledger = ArtifactContext(resumed.workspace, original["artifacts"]).read_table(ledger_id)
         minimum = ledger.loc[ledger["drawdown"].idxmin()]
         self.assertIn(str(minimum["date"].date()), followup["content"])
         self.assertIn(f"{minimum['drawdown']:.2%}", followup["content"])

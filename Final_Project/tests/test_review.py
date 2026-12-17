@@ -1,17 +1,24 @@
-"""Reject internally inconsistent evidence even when the workflow completed."""
+"""Reject inconsistent evidence produced during an otherwise successful experiment."""
 
 import unittest
 
 import numpy as np
 import pandas as pd
 
-from financial_core import BacktestConfig, backtest, predict
+from financial_core import predict
 from financial_core.events import _summarize
-from orchestration.review import report, review
-from research_tools import Plan, Variant
+from orchestration.assessment import _check_ledger, _check_trades
+from orchestration.design import Scope
+from orchestration.validation import check_event, check_prediction
+from research_tools import RESEARCH_REGISTRY, MemoryContext, ToolRequest
 
 
 def _quotes() -> pd.DataFrame:
+    """Produce synthetic quotes for a strategy and a prediction study.
+
+    Returns:
+        A single stock's daily prices and volume with shape [200 sessions, fields].
+    """
     return pd.DataFrame(
         {
             "date": pd.bdate_range("2024-01-01", periods=200),
@@ -24,86 +31,86 @@ def _quotes() -> pd.DataFrame:
 
 
 class ReviewTests(unittest.TestCase):
-    """Validate report provenance and reject tampered inputs from each domain."""
+    """Validate the same ledger, prediction and event evidence as the Reviewer Agent."""
 
-    def test_backtest_and_report(self) -> None:
+    def test_trade_and_equity_reconciliation(self) -> None:
+        """Check the full ledger against trade receipts before rejecting altered rows."""
         prices = _quotes()
-        plan = Plan(
-            mode="backtest",
-            symbol="600519.SH",
-            start="2024-05-01",
-            end="2024-09-01",
-            variants=[Variant(fast=2, slow=5)],
+        prices["is_evaluation"] = prices["date"].ge("2024-05-01")
+        context = MemoryContext(prices)
+        request = ToolRequest(
+            tool="backtest_strategy",
+            run_id="review",
+            task_id="study",
+            inputs={
+                "dataset_id": "prices",
+                "parameters": {"fast": 2, "slow": 5},
+                "oos_start": "2024-08-01",
+            },
         )
-        tables = backtest(
-            prices,
-            plan.start,
-            plan.end,
-            BacktestConfig(fast=2, slow=5),
-        )
-        results = {"data": {"prices": prices}, "ma_2_5": tables}
-        record = {
-            "run_id": "review_test",
-            "plan_mode": "表单",
-            "params": plan.model_dump(),
-            "tasks": {"ma_2_5": {"metrics": tables["metrics"].iloc[0].to_dict()}},
-            "review": review(plan, results),
-        }
-        text = report(record)
-        self.assertIn("ma_2_5/metrics", text)
-        self.assertIn(f"{tables['metrics']['total_return'].iloc[0]:.2%}", text)
-        with self.assertRaisesRegex(ValueError, "核验"):
-            report({**record, "review": []})
+        result = RESEARCH_REGISTRY.invoke(request, context)
+        self.assertEqual(result.status, "success", result.error)
+        references = {ref.type: ref.id for ref in result.artifacts}
+        ledger = context.read_table(references["equity_curve"])
+        trades = context.read_table(references["trades"])
+        receipt = result.model_dump(mode="json")
+        _check_ledger(ledger, result.metrics)
+        _check_trades(trades, receipt, ledger)
 
-        for column in ("cost", "equity", "signal_date", "segment"):
-            corrupted = tables["equity"].copy()
-            if column == "signal_date":
-                corrupted.loc[0, column] = corrupted.loc[0, "date"]
-            elif column == "segment":
-                corrupted.loc[0, column] = "OOS"
-            else:
-                corrupted.loc[0, column] += 0.1
-            invalid = {**results, "ma_2_5": {**tables, "equity": corrupted}}
+        for column, value, message in (
+            ("cost", ledger.loc[0, "cost"] + 0.1, "逐日费用"),
+            ("turnover", ledger.loc[0, "turnover"] + 0.1, "逐日换手"),
+            ("segment", "OOS", "样本分段"),
+        ):
+            corrupted = ledger.copy()
+            corrupted.loc[0, column] = value
+            with self.subTest(column=column), self.assertRaisesRegex(ValueError, message):
+                _check_trades(trades, receipt, corrupted)
+
+        for column, value in (("equity", 2.0), ("signal_date", ledger.loc[0, "date"])):
+            corrupted = ledger.copy()
+            corrupted.loc[0, column] = value
             with self.subTest(column=column), self.assertRaises(ValueError):
-                review(plan, invalid)
+                _check_ledger(corrupted, result.metrics)
+
 
     def test_leaking_forecast(self) -> None:
-        plan = Plan(
-            mode="predict",
-            symbol="600519.SH",
+        """Require training labels to mature strictly before each test block."""
+        scope = Scope(
+            universe=["600519.SH"],
             start="2024-01-02",
             end="2024-09-01",
         )
         prices = _quotes()
-        output = predict(prices, plan.start, plan.end)
-        results = {"data": {"prices": prices}, "predict": output}
-        self.assertTrue(review(plan, results))
+        output = predict(prices, scope.start, scope.end)
+        self.assertTrue(check_prediction(scope, prices, output))
         folds = output["folds"]
         folds.loc[0, "train_label_end"] = folds.loc[0, "test_start_date"]
         with self.assertRaisesRegex(ValueError, "训练标签"):
-            review(plan, results)
+            check_prediction(scope, prices, output)
+
 
     def test_incomplete_event(self) -> None:
-        plan = Plan(
-            mode="st_enter",
+        """Reject missing sessions in an accepted event observation window."""
+        scope = Scope(
             start="2024-01-02",
             end="2024-01-03",
             window=1,
         )
         daily = pd.DataFrame(
             {
-                "event_date": pd.Timestamp(plan.start),
+                "event_date": pd.Timestamp(scope.start),
                 "symbol": "600519.SH",
                 "industry": "A",
-                "date": pd.to_datetime([plan.start, plan.end]),
+                "date": pd.to_datetime([scope.start, scope.end]),
                 "relative_day": [0, 1],
                 "stock_return": [-0.03, 0.01],
                 "peer_count": [2, 3],
                 "peer_sum": [0.02, -0.01],
             }
         )
-        event = _summarize(daily, plan.window)
-        self.assertTrue(review(plan, {"event": event}))
+        event = _summarize(daily, scope.window)
+        self.assertTrue(check_event(scope, event))
         event["observations"] = event["observations"].iloc[:1]
         with self.assertRaisesRegex(ValueError, "观察窗"):
-            review(plan, {"event": event})
+            check_event(scope, event)

@@ -1,11 +1,14 @@
-"""Review evidence tables for multi-period studies before a report is released."""
+"""Independently verify numerical evidence for the Reviewer Agent."""
 
 from __future__ import annotations
 
 import numpy as np
 import pandas as pd
 
+from research_tools.contracts import Tables
 from workspace.artifacts import ArtifactContext
+
+from .design import Scope
 
 
 def check_allocation(result: dict, refs: dict, context: ArtifactContext) -> str:
@@ -113,3 +116,111 @@ def check_factors(result: dict, refs: dict, context: ArtifactContext) -> str:
             if not np.isclose(rows[metric].mean(), result["metrics"][f"{key}_{metric}"]):
                 raise ValueError(f"{key} 的 {metric} 与逐日明细不一致")
     return f"已核验 {len(expected)} 组因子期限的交易日标签、有效天数与逐日统计"
+
+
+def _require(condition: bool, message: str) -> None:
+    if not condition:
+        raise ValueError(f"审查未通过 · {message}")
+
+
+def _match(actual: object, expected: object, name: str) -> None:
+    """Reject incomplete or materially inconsistent numeric evidence."""
+    values = np.asarray(actual, dtype=float)
+    reference = np.asarray(expected, dtype=float)
+    _require(values.shape == reference.shape, f"{name} 维度不一致")
+    _require(np.isfinite(values).all(), f"{name} 含非有限值")
+    consistent = np.allclose(
+        values,
+        reference,
+        atol=1e-10,
+        rtol=1e-9,
+    )
+    _require(consistent, f"{name} 复算不一致")
+
+
+def check_prediction(scope: Scope, prices: pd.DataFrame, tables: Tables) -> str:
+    """Reconstruct label horizons and the out-of-sample classification scores.
+
+    Args:
+        scope: Forecast horizon and permitted date range.
+        prices: Full snapshot [sessions, fields] including training observations.
+        tables: Fold metadata, test predictions and one-row summary.
+
+    Returns:
+        A description of the verified test sample.
+    """
+    folds = tables["folds"]
+    rows = tables["predictions"]
+    metrics = tables["metrics"].iloc[0]
+    _require(folds["train_label_end"].lt(folds["test_start_date"]).all(), "训练标签越过测试边界")
+    _require(rows["date"].is_unique and rows["date"].ge(scope.start).all(), "预测日期错误")
+    _require(rows["proba_up"].between(0, 1).all(), "预测概率越界")
+    _require(rows["label_date"].le(scope.end).all(), "标签超出截止日")
+    quotes = prices.set_index("date")["adj_close"]
+    maturity = quotes.index.to_series().shift(-scope.horizon)
+    _require(
+        maturity.loc[rows["date"]].tolist() == rows["label_date"].tolist(),
+        "预测期与标签实现日不一致",
+    )
+    target = quotes.loc[rows["label_date"]].to_numpy() > quotes.loc[rows["date"]].to_numpy()
+    _match(rows["y_true"], target, "预测标签")
+    _match(metrics["n_samples"], len(rows), "测试样本数")
+    _match(metrics["n_folds"], len(folds), "验证折数")
+    for fold in folds.itertuples():
+        dates = rows.loc[rows["fold"].eq(fold.fold), "date"]
+        _require(
+            len(dates) == fold.n_test
+            and dates.min() == fold.test_start_date
+            and dates.max() == fold.test_end_date
+            and maturity.at[fold.train_end_date] == fold.train_label_end,
+            "训练和测试折明细不一致",
+        )
+    pred = rows["proba_up"].ge(0.5).to_numpy()
+    _match(metrics["accuracy"], (pred == target).mean(), "准确率")
+    _match(metrics["baseline_accuracy"], rows["baseline_pred"].eq(target).mean(), "基准准确率")
+    denominator = pred.sum() + target.sum()
+    _match(metrics["f1"], 2 * (pred & target).sum() / denominator if denominator else 0, "F1")
+    if target.all() or not target.any():
+        _require(pd.isna(metrics["auc"]), "单类样本 AUC 应为空")
+    else:
+        ranks = rows["proba_up"].rank()
+        auc = 0.5 + (ranks[target].mean() - ranks[~target].mean()) / len(rows)
+        _match(metrics["auc"], auc, "AUC")
+    return f"核对 {len(folds)} 折的训练标签截止日和 {len(rows)} 条测试预测。"
+
+
+def check_event(scope: Scope, tables: Tables) -> str:
+    """Check peer evidence and rebuild event-level and average abnormal returns.
+
+    Args:
+        scope: ST direction, allowed dates and event window.
+        tables: Candidate, observation, event, curve and metric tables.
+
+    Returns:
+        A summary of the verified complete windows.
+    """
+    rows = tables["observations"]
+    events = tables["events"]
+    candidates = tables["candidates"]
+    metrics = tables["metrics"].iloc[0]
+    keys = ["event_date", "symbol"]
+    accepted = candidates.loc[candidates["included"]].set_index(keys).index
+    index = events.set_index(keys).index
+    _require(index.is_unique and index.equals(accepted), "纳入的事件与候选样本不一致")
+    _require(rows["peer_count"].gt(0).all(), "缺少非 ST 对照")
+    _require(
+        rows["event_date"].ge(scope.start).all() and rows["date"].le(scope.end).all(),
+        "事件越界",
+    )
+    _require(rows["date"].ge(rows["event_date"]).all(), "事件日期逆序")
+    grouped = rows.groupby(keys)
+    _match(grouped.cumcount(), rows["relative_day"], "事件相对日")
+    _require(grouped.size().eq(scope.window + 1).all(), "事件观察窗不完整")
+    _match(rows["ar"], rows["stock_return"] - rows["peer_return"], "异常收益")
+    _match(rows["car"], grouped["ar"].cumsum(), "累计异常收益")
+    _match(events["car"], grouped["ar"].sum().reindex(index), "事件收益")
+    _match(tables["curve"]["mean_car"], rows.groupby("relative_day")["car"].mean(), "事件路径")
+    _match(metrics["n_events"], len(events), "事件数")
+    _match(metrics["n_candidates"], len(candidates), "候选事件数")
+    _match(metrics["mean_car"], events["car"].mean(), "平均累计异常收益")
+    return f"核对 {len(events)} 个完整事件及 {len(rows)} 条同业对照记录。"

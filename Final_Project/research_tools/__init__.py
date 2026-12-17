@@ -1,7 +1,5 @@
-"""L2 research tools and compatibility exports for historical form requests."""
+"""Registered L2 research tools and their shared protocol."""
 
-from .catalog import REGISTRY, compile_plan
-from .contracts import Invocation, Node, Plan, Tables, Variant
 from .registry import (
     RESEARCH_REGISTRY,
     Artifact,
@@ -26,11 +24,4 @@ __all__ = [
     "ToolError",
     "ToolRequest",
     "ToolResult",
-    "REGISTRY",
-    "Invocation",
-    "Node",
-    "Plan",
-    "Tables",
-    "Variant",
-    "compile_plan",
 ]

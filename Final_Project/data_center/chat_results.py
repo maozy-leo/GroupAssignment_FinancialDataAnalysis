@@ -220,7 +220,7 @@ def _reply(
         # Only the artifact service can supply images. Keep report links as links.
         parts.append(dcc.Markdown(
             content.replace("![", r"\!["),
-            className="rs-report chat-markdown",
+            className="chat-markdown",
             dangerously_allow_html=False,
             mathjax=True,
             link_target="_blank",

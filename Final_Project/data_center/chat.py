@@ -214,8 +214,6 @@ def chat_page(params: dict[str, str], cutoff: str) -> list[Component]:
     status = record["status"] if record else "idle"
     running = status == "running"
     is_polling = running or any(item["status"] == "running" for item in threads)
-    options = {key: params[key] for key in ("item", "date", "start") if key in params}
-    form_url = "?" + urlencode({"view": "research", "mode": "form", **options})
     messages = transcript(record) if record and record["messages"] else _welcome()
     draft = "" if current else _draft(params, cutoff)
     title = record["title"] if record else "研究对话"
@@ -230,11 +228,6 @@ def chat_page(params: dict[str, str], cutoff: str) -> list[Component]:
                 html.Header([
                     html.H1(title, title=title),
                     html.Div(state_badge(status), id="chat-status", role="status"),
-                    dcc.Link(
-                        [html.I(className="chat-icon icon-form"), "参数研究"],
-                        href=form_url,
-                        className="chat-form-link",
-                    ),
                 ]),
                 html.Div(
                     messages,

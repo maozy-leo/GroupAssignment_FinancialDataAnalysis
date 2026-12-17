@@ -352,7 +352,7 @@ def stock_page(reader: MarketReader, selection: Selection, params: dict[str, str
         dcc.Link(
             "带入智能研究 →",
             href=page_url("research", selection.day, symbol) + "&start=" + selection.start,
-            className="rs-link",
+            className="stock-research-link",
         ) if selected else None,
     ], className="controls")], {
         "item": selected, "period": selection.period, "basis": basis, "metric": metric,

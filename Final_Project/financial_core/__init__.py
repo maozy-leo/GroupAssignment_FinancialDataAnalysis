@@ -1,6 +1,6 @@
 """Notebook-friendly financial calculations independent of model and agent code."""
 
-from .backtest import backtest, run_backtest
+from .backtest import run_backtest
 from .features import (
     compare_factor_horizons,
     factor_analysis,
@@ -35,7 +35,6 @@ __all__ = [
     "Signal",
     "StatisticalResult",
     "Universe",
-    "backtest",
     "baseline",
     "compare_factor_horizons",
     "drawdown",

@@ -10,15 +10,13 @@ import numpy as np
 import pandas as pd
 from pydantic import Field
 
-from research_tools import Plan
 from research_tools.contracts import StrictModel
 from workspace.artifacts import ArtifactContext
 
 from .design import Scope
 from .model import Model
 from .report_tables import render_sections
-from .review import _review_event, _review_prediction
-from .validation import check_allocation, check_did, check_factors
+from .validation import check_allocation, check_did, check_event, check_factors, check_prediction
 
 
 class ReviewDecision(StrictModel):
@@ -125,17 +123,19 @@ def _check_ledger(frame: pd.DataFrame, metrics: dict) -> None:
             raise ValueError(f"{field} 与账本复算结果不符")
 
 
-def _check_trades(trades: pd.DataFrame, result: dict) -> None:
+def _check_trades(trades: pd.DataFrame, result: dict, ledger: pd.DataFrame) -> None:
     """Recompute turnover and directional costs from the per-security executions.
 
     Args:
         trades: Actual orders [nonzero stock-day transactions, fields].
         result: Serialized backtest settings and aggregate metrics.
+        ledger: Daily account with costs, turnover and sample labels [sessions, fields].
 
     Returns:
         None. A discrepancy blocks approval.
     """
-    settings = result["provenance"]["parameters"]["execution"]
+    parameters = result["provenance"]["parameters"]
+    settings = parameters["execution"]
     changes = trades["delta"]
     turnover = changes.abs().sum()
     costs = changes.abs() * (settings["commission"] + settings["slippage"])
@@ -149,6 +149,26 @@ def _check_trades(trades: pd.DataFrame, result: dict) -> None:
         costs.sum(), metrics["cost_total"], abs_tol=1e-10
     ):
         raise ValueError("逐笔费用复算与回测不符")
+
+    dates = pd.DatetimeIndex(ledger["date"])
+    if not trades["date"].isin(dates).all():
+        raise ValueError("成交日期超出回测区间")
+    daily = pd.DataFrame({"cost": costs, "turnover": changes.abs()})
+    totals = daily.groupby(trades["date"]).sum().reindex(dates, fill_value=0)
+    for field, label in (("cost", "费用"), ("turnover", "换手")):
+        if not np.allclose(
+            totals[field],
+            ledger[field],
+            rtol=1e-9,
+            atol=1e-10,
+        ):
+            raise ValueError(f"逐日{label}与成交明细不符")
+
+    split = parameters.get("oos_start")
+    cutoff = pd.Timestamp(split) if split else dates[round(len(dates) * 0.7)]
+    expected = np.where(dates < cutoff, "IS", "OOS")
+    if cutoff not in dates or cutoff <= dates[0] or not ledger["segment"].eq(expected).all():
+        raise ValueError("样本分段与回测设置不一致")
 
 
 def _check_baselines(tasks: list[dict]) -> bool:
@@ -251,29 +271,28 @@ class ReviewerAgent:
                     }
                     if method == "train_predictor":
                         prices = context.read_table(spec["dataset_id"])
-                        plan = Plan(
-                            mode="predict",
+                        scope = Scope(
                             start=spec["evaluation_start"],
                             end=spec["evaluation_end"],
-                            symbol=prices["symbol"].iat[0],
+                            universe=[prices["symbol"].iat[0]],
                             horizon=parameters["horizon"],
                         )
-                        checks.append(_review_prediction(plan, prices, tables))
+                        checks.append(check_prediction(scope, prices, tables))
                     else:
-                        plan = Plan(
-                            mode=f"st_{parameters['direction']}",
+                        scope = Scope(
+                            direction=parameters["direction"],
                             start=parameters["start"],
                             end=parameters["end"],
                             window=parameters["window"],
                         )
-                        checks.append(_review_event(plan, tables))
+                        checks.append(check_event(scope, tables))
                 if "equity_curve" in refs and "total_return" in metrics:
                     ledger = context.read_table(refs["equity_curve"])
                     _check_ledger(ledger, metrics)
                     checks.append("已复算逐日净值与最大回撤")
                     if "strategy_return" in ledger:
-                        _check_trades(context.read_table(refs["trades"]), result)
-                        checks.append("已核对信号时序并逐笔复算成交数量、换手和费用")
+                        _check_trades(context.read_table(refs["trades"]), result, ledger)
+                        checks.append("已核对信号时序、样本分段及逐笔成交，并按日复算换手和费用")
                 if "comparison" in refs and "comparison_equity" in refs:
                     table = context.read_table(refs["comparison"])
                     curves = context.read_table(refs["comparison_equity"])

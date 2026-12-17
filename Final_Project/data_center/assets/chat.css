@@ -22,11 +22,8 @@ main:has(#chat-shell) { padding-bottom: 18px; }
 }
 #chat-shell button { font: inherit; border: none; }
 #chat-shell a { color: var(--accent); text-underline-offset: .2em; }
-#chat-shell :is(.chat-new, .chat-form-link, #chat-history a) { text-decoration: none; }
+#chat-shell :is(.chat-new, #chat-history a) { text-decoration: none; }
 #chat-shell [role="alert"] { color: #ac4239; overflow-wrap: anywhere; }
-.chat-return { color: var(--accent, #126e60); font-size: 13px; text-decoration: none; }
-.chat-return:hover { text-decoration: underline; }
-.chat-return + h1 { margin-top: 6px; }
 
 /* Conversation switcher */
 .chat-sidebar {
@@ -140,19 +137,6 @@ main:has(#chat-shell) { padding-bottom: 18px; }
 #chat-shell .is-failed, #chat-shell .is-blocked { color: var(--red); }
 .chat-state.is-running::before { animation: chat-pulse 1.5s ease-in-out infinite; }
 @keyframes chat-pulse { 50% { opacity: .32; box-shadow: 0 0 0 4px #d7eee8; } }
-#chat-shell .chat-form-link {
-  margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-  white-space: nowrap;
-  gap: 7px;
-  color: #3f6173;
-  padding: 6px 10px;
-  font-size: 13px;
-  border: 1px solid #d9e3e7;
-  border-radius: 7px;
-}
-#chat-shell .chat-form-link:hover { color: var(--accent); background: #f3f9f8; }
 #chat-thread {
   min-height: 0;
   padding: 24px max(28px, (100% - 800px) / 2);
@@ -192,9 +176,27 @@ main:has(#chat-shell) { padding-bottom: 18px; }
   aspect-ratio: 1;
   background: center / contain no-repeat url("data:image/svg+xml,%3Csvg viewBox='0 0 32 32' fill='none' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M3 20L9 14L15 19L27 7' stroke='%23fff' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M10 23L15 27L28 14' stroke='%239ae9d1' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
-.chat-reply .chat-markdown { font-size: 15px; line-height: 1.9; }
-.chat-reply .chat-markdown h1 { font-size: 20px; }
-.chat-reply .chat-markdown h2 { font-size: 17px; }
+.chat-markdown { font-size: 15px; line-height: 1.9; overflow-x: auto; }
+.chat-markdown :is(h1, h2, h3) { margin: 17px 0 8px; }
+.chat-markdown h1 { font-size: 20px; }
+.chat-markdown h2 { font-size: 17px; }
+.chat-markdown h3 { font-size: 16px; }
+.chat-markdown p { margin: 8px 0; }
+.chat-markdown table {
+  border-collapse: collapse;
+  margin-top: 12px;
+  width: 100%;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.chat-markdown :is(th, td) {
+  border-bottom: 1px solid var(--border);
+  padding: 10px 9px;
+  text-align: right;
+  white-space: nowrap;
+}
+.chat-markdown thead { background: #eff4f6; color: var(--muted); }
+.chat-markdown :is(th, td):first-child { text-align: left; }
 .chat-markdown :is(ol, ul), .chat-review ul { padding-left: 1.5em; }
 .chat-markdown code, .chat-tool code {
   background: #eef3f5;
@@ -202,7 +204,7 @@ main:has(#chat-shell) { padding-bottom: 18px; }
   padding: 2px 5px;
   font: .9em/1.5 ui-monospace, monospace;
 }
-.chat-markdown pre { background: #f4f7f9; padding: 14px; border-radius: 8px; }
+.chat-markdown pre { background: #f4f7f9; padding: 14px; border-radius: 8px; white-space: pre-wrap; }
 .chat-markdown pre code { background: none; padding: 0; }
 .chat-markdown blockquote {
   margin: 12px 0;
@@ -309,7 +311,6 @@ main:has(#chat-shell) { padding-bottom: 18px; }
 .icon-trend { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M2 18L9 11L13 15L22 5M15 5H22V12' fill='none' stroke='black' stroke-width='2.3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
 .icon-compare { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M5 20V12M12 20V4M19 20V8' stroke='black' stroke-width='3.2' stroke-linecap='round'/%3E%3C/svg%3E"); background: #41789a; }
 .icon-factor { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cg stroke='black' fill='none' stroke-width='2.2' stroke-linejoin='round'%3E%3Cpath d='M12 2L22 7L12 12L2 7Z M2 12L12 17L22 12 M2 17L12 22L22 17'/%3E%3C/g%3E%3C/svg%3E"); background: #8273a6; }
-.icon-form { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cg fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M3 7H8M14 7H21M3 17H12M18 17H21'/%3E%3Ccircle cx='11' cy='7' r='3'/%3E%3Ccircle cx='15' cy='17' r='3'/%3E%3C/g%3E%3C/svg%3E"); width: 16px; background: currentColor; }
 
 /* Composer */
 .chat-footer { padding-inline: max(28px, (100% - 800px) / 2); padding-bottom: 15px; }
@@ -413,7 +414,6 @@ main:has(#chat-shell) { padding-bottom: 18px; }
   #chat-thread { padding: 16px 12px; }
   .chat-footer { padding: 0 12px 10px; }
   .chat-data { display: none; }
-  #chat-shell .chat-form-link { padding: 6px; gap: 4px; font-size: 12px; }
   .chat-welcome h2 { font-size: 21px; }
   .chat-examples { display: flex; flex-direction: column; gap: 7px; }
   #chat-shell .chat-examples button { gap: 5px; padding: 9px 12px; }

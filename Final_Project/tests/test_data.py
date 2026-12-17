@@ -1,21 +1,18 @@
-"""Regression checks for read-only data access and the legacy data tools."""
+"""Regression checks for read-only access to the project's market database."""
 
-import json
 import unittest
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import pandas as pd
 
-from agents import TOOL_REGISTRY, call_tool, get_connection, resolve_db_path
-from financial_core.data import DATABASE, MarketDataStore
+from financial_core.data import DATABASE, MarketDataStore, market_connection
 
 
 class DataValidationTests(unittest.TestCase):
     """Validation failures must be detected even without any local data."""
 
     def test_invalid_parameters(self) -> None:
+        """Reject malformed date ranges, symbols and prehistory before reading prices."""
         store = MarketDataStore()
         for symbols in ([], ["600000"], ["600519.SH", "600519.sh"]):
             with self.assertRaises(ValueError):
@@ -31,12 +28,16 @@ class DataValidationTests(unittest.TestCase):
                 warmup=-1,
             )
 
-    def test_external_inputs_rejected(self) -> None:
-        self.assertEqual(len(TOOL_REGISTRY), 17)
-        with self.assertRaises(ValueError):
-            get_connection("other.duckdb")
-        result = json.loads(call_tool("get_event_features", events="external.csv"))
-        self.assertIn("error", result)
+
+    def test_market_database_is_fixed_and_read_only(self) -> None:
+        """Ignore external path overrides and keep the connection read-only."""
+        with (
+            patch.dict("os.environ", {"MARKET_DB": "external.duckdb"}),
+            patch("pathlib.Path.is_file", return_value=True),
+            patch("financial_core.data.duckdb.connect") as connect,
+        ):
+            market_connection()
+        connect.assert_called_once_with(str(DATABASE), read_only=True)
 
 
 @unittest.skipUnless(DATABASE.is_file(), "本机未安装行情库")
@@ -44,17 +45,16 @@ class MarketDataTests(unittest.TestCase):
     """Compare API results with locally stored observations."""
 
     def test_catalogue(self) -> None:
+        """Look up an existing stock by symbol and display name."""
         store = MarketDataStore()
-        with patch.dict("os.environ", {"MARKET_DB": "external.duckdb"}):
-            self.assertEqual(resolve_db_path(), DATABASE)
         self.assertGreater(store.snapshot_info()["n_symbols"], 1)
         self.assertEqual(store.inspect("600519.SH")["n_symbols"], 1)
         stock = store.search("600519.sh")[0]
         self.assertEqual(store.search(stock["name"])[0], stock)
-        response = json.loads(call_tool("search_symbols", keyword=stock["name"]))
-        self.assertEqual(response["matches"][0]["symbol"], stock["symbol"])
+
 
     def test_shared_warmup_and_ordering(self) -> None:
+        """Preserve the same prehistory and chronology with and without fundamentals."""
         store = MarketDataStore()
         symbols = ["600519.SH", "600000.SH"]
         prices = store.prices(
@@ -75,18 +75,3 @@ class MarketDataTests(unittest.TestCase):
         pd.testing.assert_frame_equal(panel[prices.columns], prices)
         with self.assertRaises(ValueError):
             store.prices(["510050.SH"], "2025-01-01", "2025-01-06")
-
-    def test_diagnostic_sql_and_cache(self) -> None:
-        query = "SELECT symbol FROM prices ORDER BY date, symbol LIMIT 2"
-        with TemporaryDirectory() as directory:
-            with patch("agents.tool_runtime.CACHE_DIR", Path(directory)):
-                response = json.loads(call_tool("query_sql", sql=query, max_rows=1))
-                self.assertEqual(response["n_rows_total"], 2)
-                self.assertTrue(Path(response["saved_to"]).is_file())
-        rejected = (
-            "SELECT * FROM read_csv('external.csv')",
-            "DROP TABLE prices",
-            "SELECT 1; SELECT 2",
-        )
-        for sql in rejected:
-            self.assertIn("error", json.loads(call_tool("query_sql", sql=sql)))

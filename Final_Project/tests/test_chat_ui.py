@@ -6,8 +6,9 @@ from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
 
-from data_center.app import create_app
+from data_center.app import create_app, render
 from data_center.chat import chat_page
+from data_center.runtime import DATABASE, DataCenter
 
 THREAD = {
     "id": "thread_1",
@@ -91,9 +92,27 @@ class ChatUITests(TestCase):
             "2026-12-16",
         )
         self.assertIn("分析 600519.SH 在 2025-08-04 至 2026-10-13", str(page))
-        self.assertIn("mode=form", str(page))
+        self.assertNotIn("mode=form", str(page))
         response = self._invoke("chat-send.n_clicks", {"chat-send": 1, "chat-question": "   "})
         self.assertIn("请输入", response["chat-error"]["children"])
+        self.service.create.assert_not_called()
+        self.service.submit.assert_not_called()
+
+
+    def test_old_bookmark_opens_chat_without_submitting(self) -> None:
+        """Preserve the stock and dates from old bookmarks as an editable draft."""
+        center = DataCenter(DATABASE)
+        search = "?view=research&mode=form&item=600000.SH&start=2025-08-04&date=2026-10-13"
+        with patch.object(center, "reader") as reader:
+            reader.return_value.__enter__.return_value.sessions.return_value = [
+                "2026-12-16", "2026-10-13",
+            ]
+            page, _, _ = render(center, search)
+
+        self.assertIn("chat-question", str(page))
+        self.assertIn("分析 600000.SH 在 2025-08-04 至 2026-10-13", str(page))
+        self.assertNotIn("参数研究", str(page))
+        self.assertFalse(any(name.lstrip(".").startswith("rs-") for name in self.app.callback_map))
         self.service.create.assert_not_called()
         self.service.submit.assert_not_called()
 

@@ -15,7 +15,6 @@ from dash.exceptions import PreventUpdate
 
 from .chat import chat_page, register_chat
 from .heatmaps import register_maps
-from .research import register_research, research_page
 from .runtime import DATABASE, DataCenter, SyncInProgress
 from .views import (
     PAGES,
@@ -96,8 +95,6 @@ def render(
             if view == "research":
                 if center.database != DATABASE.resolve():
                     return [html.P("智能研究仅支持项目 database 中的行情库。", className="empty")], nav, {}
-                if params.get("mode") == "form":
-                    return research_page(reader, days, params), nav, {}
                 return chat_page(params, days[0]), nav, {}
 
             if view == "market":
@@ -156,7 +153,6 @@ def create_app(database: Path = DATABASE) -> Dash:
     # Research always reads the project database. A separate market dashboard
     # must not expose its research callbacks or conversation artifacts.
     if center.database == DATABASE.resolve():
-        register_research(app, center)
         register_chat(app, center)
 
     @app.callback(

@@ -6,8 +6,6 @@
 !research_tools/*.py
 !execution/
 !execution/__init__.py
-!execution/formula.py
-!execution/_worker.py
 !execution/container_worker.py
 **/__pycache__
 **/*.pyc
