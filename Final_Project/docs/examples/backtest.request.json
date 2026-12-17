@@ -1,0 +1,15 @@
+{
+  "tool": "backtest_strategy",
+  "version": "1.0.0",
+  "run_id": "run_001",
+  "task_id": "task_003",
+  "inputs": {
+    "universe": ["600519.SH", "000858.SZ"],
+    "start": "2024-01-02",
+    "end": "2026-12-16",
+    "strategy": "moving_average_cross",
+    "parameters": {"fast": 20, "slow": 120},
+    "execution": {"rebalance": "daily", "commission": 0.0003, "slippage": 0.0002},
+    "benchmark": "buy_and_hold"
+  }
+}

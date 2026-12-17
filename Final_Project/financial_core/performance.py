@@ -48,7 +48,8 @@ def performance(
     Returns:
         Scalar metrics with undefined ratios and sample deviations represented by None.
     """
-    if returns.empty or not np.isfinite(returns).all() or returns.le(-1).any():
+    daily = returns.to_numpy(dtype=float)
+    if returns.empty or not np.isfinite(daily).all() or (daily <= -1).any():
         raise ValueError("returns 不能为空，且每个净收益率必须有限并大于 -1")
     if not math.isfinite(annual_risk_free_rate):
         raise ValueError("annual_risk_free_rate 必须为有限数")

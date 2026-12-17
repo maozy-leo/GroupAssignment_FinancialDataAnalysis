@@ -1,4 +1,4 @@
-"""A bounded signal language. No user-provided Python code is accepted or executed."""
+"""Restricted signal evaluator. General Python runs only via execution.sandbox."""
 
 import json
 import subprocess

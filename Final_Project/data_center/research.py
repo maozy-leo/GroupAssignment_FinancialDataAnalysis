@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlencode
 
 from dash import Dash, Input, Output, State, ctx, dcc, html, no_update
 from dash.development.base_component import Component
@@ -254,13 +255,16 @@ def research_page(reader: MarketReader, days: list[str], params: dict[str, str])
         "window": 20, "horizon": 5,
         **{key: value for key, (_, value) in COSTS.items()},
     }
+    options = {key: params[key] for key in ("item", "date", "start") if key in params}
+    chat_url = "?" + urlencode({"view": "research", **options})
     return [
         dcc.Store(id="rs-defaults", data=defaults),
         dcc.Store(id="rs-origin", data="表单"),
         dcc.Interval(id="rs-tick", interval=1200, disabled=True),
         html.Div([
             html.Div([
-                html.H1("智能研究"),
+                dcc.Link("← 返回研究对话", href=chat_url, className="chat-return"),
+                html.H1("参数研究"),
                 html.P(f"本地行情 · {days[-1]} 至 {days[0]}"),
             ]),
             _field("历史研究 · 清空选择以新建", dcc.Dropdown(

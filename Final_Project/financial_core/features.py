@@ -1,9 +1,13 @@
 """Strictly backward-looking transformations on an observed daily price history."""
 
 from datetime import date
+from typing import TypeVar
 
 import numpy as np
 import pandas as pd
+
+
+SeriesOrPanel = TypeVar("SeriesOrPanel", pd.Series, pd.DataFrame)
 
 
 def trading_date(value: str, name: str) -> pd.Timestamp:
@@ -74,11 +78,11 @@ def price_history(prices: pd.DataFrame, start: str, end: str) -> pd.DataFrame:
     return history
 
 
-def moving_average(close: pd.Series, window: int) -> pd.Series:
+def moving_average(close: SeriesOrPanel, window: int) -> SeriesOrPanel:
     """Compute a trailing simple average using full windows only.
 
     Args:
-        close: Adjusted price series indexed by increasing date, shape [sessions].
+        close: Date-ordered adjusted prices [sessions] or [sessions, assets].
         window: Positive number of observations, including the current session.
 
     Returns:
@@ -89,16 +93,16 @@ def moving_average(close: pd.Series, window: int) -> pd.Series:
     return close.rolling(window).mean()
 
 
-def trend_signal(close: pd.Series, fast: int, slow: int) -> pd.Series:
+def trend_signal(close: SeriesOrPanel, fast: int, slow: int) -> SeriesOrPanel:
     """Generate binary long/cash targets at each close, before execution delay.
 
     Args:
-        close: Adjusted price series [sessions] with a trading-date index.
+        close: Adjusted price series [sessions] or [sessions, assets] with a trading-date index.
         fast: Short moving-average window in sessions.
         slow: Long moving-average window, strictly greater than fast.
 
     Returns:
-        Float targets [sessions] with unavailable inputs left missing.
+        Float targets matching the input shape with unavailable inputs left missing.
     """
     if type(fast) is not int or type(slow) is not int or not 1 <= fast < slow:
         raise ValueError(f"均线窗口应满足 1 ≤ fast < slow，收到 {fast!r}, {slow!r}")
@@ -124,15 +128,401 @@ def price_volume_features(history: pd.DataFrame) -> pd.DataFrame:
         raise ValueError("prices.volume 必须全部为有限非负数")
 
     close = history["adj_close"]
-    returns = close.pct_change()
-    mean_volume = moving_average(volume, 20)
+    daily = returns(close, 1)
     return pd.DataFrame(
         {
-            "ret_1": returns,
-            "ret_5": close.pct_change(5),
-            "ret_20": close.pct_change(20),
-            "vol_20": returns.rolling(20).std(),
+            "ret_1": daily,
+            "ret_5": returns(close, 5),
+            "ret_20": returns(close, 20),
+            "vol_20": rolling_std(daily, 20),
             "ma_dev_20": close / moving_average(close, 20) - 1,
-            "vol_ratio_20": volume / mean_volume.where(mean_volume.gt(0)),
+            "vol_ratio_20": volume_ratio(volume, 20),
         }
     )
+
+
+def _cross_section_ic(scores: pd.DataFrame, outcomes: pd.DataFrame) -> pd.Series:
+    """Return row-wise Pearson IC, undefined for zero-dispersion cross sections."""
+    values = scores.sub(scores.mean(axis=1), axis=0)
+    labels = outcomes.sub(outcomes.mean(axis=1), axis=0)
+    scale = np.sqrt(values.pow(2).sum(axis=1) * labels.pow(2).sum(axis=1))
+    return (values * labels).sum(axis=1) / scale.where(scale > 0)
+
+
+def factor_analysis(
+    prices: pd.DataFrame,
+    start: str,
+    end: str,
+    factor: str = "momentum",
+    lookback: int = 20,
+    horizon: int = 1,
+    groups: int = 3,
+) -> dict[str, pd.DataFrame]:
+    """Measure daily cross-sectional IC and top-minus-bottom forward performance.
+
+    Args:
+        prices: Daily quotes [observed stock days, fields], including warmup.
+        start: First scoring date in YYYY-MM-DD format.
+        end: Final observable date in YYYY-MM-DD format, also bounding labels.
+        factor: momentum or low_volatility, larger values preferred.
+        lookback: Positive number of daily return observations.
+        horizon: Forward trading sessions per outcome.
+        groups: Number of equal-count buckets from lowest to highest score.
+
+    Returns:
+        Mean metrics, daily Pearson/rank IC and gross spreads, plus stock-level
+        scores, groups and returns. Multi-session forward returns can overlap.
+    """
+    from .data import date_range, market_panel
+
+    date_range(start, end)
+    for name, value in (("lookback", lookback), ("horizon", horizon), ("groups", groups)):
+        if type(value) is not int or value < 1:
+            raise ValueError(f"{name} 应为正整数，收到 {value!r}")
+    market = market_panel(prices)
+    close = market.close.loc[:end]
+    if not 2 <= groups <= len(close.columns):
+        raise ValueError(f"groups 应在 2 和标的数 {len(close.columns)} 之间，收到 {groups}")
+    if factor == "momentum":
+        values = returns(close, lookback)
+    elif factor == "low_volatility":
+        values = -rolling_std(market.returns.loc[:end], lookback)
+    else:
+        raise ValueError(f"不支持 factor={factor!r}")
+
+    # Form buckets before looking at any future prices. Ties share a bucket.
+    eligible = values.loc[start:].where(market.tradable)
+    coverage = eligible.count(axis=1)
+    scores = eligible.loc[coverage >= groups]
+    outcomes = (close.shift(-horizon) / close - 1).reindex_like(scores)
+    # A missing terminal price for a ranked asset cannot be counted as a zero
+    # return, or removed from the group ex post. Exclude the incomplete date.
+    complete = (scores.isna() | outcomes.notna()).all(axis=1)
+    scores = scores.loc[complete]
+    if scores.empty:
+        raise ValueError("因子样本不足，请增加股票数量、延长评分期或预热区间")
+    outcomes = outcomes.loc[scores.index].where(scores.notna())
+    ranks = scores.rank(axis=1)
+    bins = ((ranks - 1).mul(groups).div(coverage.loc[scores.index], axis=0) // 1) + 1
+    daily = pd.DataFrame(
+        {
+            "ic": _cross_section_ic(scores, outcomes),
+            "rank_ic": _cross_section_ic(ranks, outcomes.rank(axis=1)),
+        }
+    )
+    for group in range(1, groups + 1):
+        daily[f"group_{group}"] = outcomes.where(bins == group).mean(axis=1)
+    daily["spread"] = daily[f"group_{groups}"] - daily["group_1"]
+    if not daily["ic"].notna().any():
+        raise ValueError("有效截面没有足够的因子或收益差异，无法计算 IC")
+
+    observations = pd.DataFrame(
+        {
+            "value": scores.stack(),
+            "group": bins.stack(),
+            "forward_return": outcomes.stack(),
+        }
+    ).dropna()
+    summary = daily[["ic", "rank_ic", "spread"]].mean().to_dict()
+    summary["n_days"] = int(daily["ic"].count())
+    return {
+        "metrics": pd.DataFrame([summary]),
+        "factor": observations.reset_index(),
+        "factor_daily": daily.reset_index(),
+    }
+
+
+def _periods(value: int) -> int:
+    if type(value) is not int or value <= 0:
+        raise ValueError(f"窗口必须为正整数，收到 {value!r}")
+    return value
+
+
+def ema(close: SeriesOrPanel, window: int) -> SeriesOrPanel:
+    """Compute recursive exponential moving averages.
+
+    Args:
+        close: Adjusted closes [days] or [days, assets].
+        window: Span and minimum observations in sessions.
+
+    Returns:
+        Smoothed prices with the same shape.
+    """
+    return close.ewm(span=_periods(window), adjust=False, min_periods=window).mean()
+
+
+def macd(
+    close: SeriesOrPanel,
+    fast: int = 12,
+    slow: int = 26,
+    signal: int = 9,
+) -> dict[str, SeriesOrPanel]:
+    """Compute the MACD line, its signal and the unscaled histogram.
+
+    Args:
+        close: Adjusted closes [days] or [days, assets].
+        fast: Short EMA span.
+        slow: Long EMA span.
+        signal: EMA span for the signal line.
+
+    Returns:
+        Three named series or panels each matching the input shape.
+    """
+    if fast >= slow:
+        raise ValueError(f"fast 应小于 slow，收到 {fast}、{slow}")
+    line = ema(close, fast) - ema(close, slow)
+    smooth = ema(line, signal)
+    return {"macd": line, "signal": smooth, "histogram": line - smooth}
+
+
+def delay(values: SeriesOrPanel, periods: int = 1) -> SeriesOrPanel:
+    """Lag a time series without permitting future observations.
+
+    Args:
+        values: Source [days] or [days, assets].
+        periods: Positive lag in sessions.
+
+    Returns:
+        Lagged values of identical shape.
+    """
+    return values.shift(_periods(periods))
+
+
+def delta(values: SeriesOrPanel, periods: int = 1) -> SeriesOrPanel:
+    """Compute backward differences.
+
+    Args:
+        values: Source [days] or [days, assets].
+        periods: Positive lag in sessions.
+
+    Returns:
+        Differences with identical shape.
+    """
+    return values - delay(values, periods)
+
+
+def returns(close: SeriesOrPanel, periods: int = 1) -> SeriesOrPanel:
+    """Compute trailing simple returns, also used for momentum and decimal ROC.
+
+    Args:
+        close: Adjusted closes [days] or [days, assets].
+        periods: Positive interval in sessions.
+
+    Returns:
+        Decimal changes with identical shape and no implicit missing-price fill.
+    """
+    return close.pct_change(_periods(periods), fill_method=None)
+
+
+def rolling_std(values: SeriesOrPanel, window: int) -> SeriesOrPanel:
+    """Estimate backward-looking sample standard deviations.
+
+    Args:
+        values: Source, typically daily returns [days] or [days, assets].
+        window: Number of observations per estimate, at least two.
+
+    Returns:
+        Unannualized standard deviations matching the input shape.
+    """
+    if _periods(window) < 2:
+        raise ValueError(f"window 应至少为 2，收到 {window}")
+    return values.rolling(window).std()
+
+
+def rolling_rank(values: SeriesOrPanel, window: int) -> SeriesOrPanel:
+    """Rank each observation within its own trailing history.
+
+    Args:
+        values: Source [days] or [days, assets].
+        window: Required observations per window.
+
+    Returns:
+        Percentile ranks with identical shape, ties averaged.
+    """
+    return values.rolling(_periods(window)).rank(pct=True)
+
+
+def rsi(close: SeriesOrPanel, window: int = 14) -> SeriesOrPanel:
+    """Compute simple-window RSI from positive and negative price changes.
+
+    Args:
+        close: Prices [days] or [days, assets].
+        window: Number of price differences.
+
+    Returns:
+        Oscillator from 0 to 100 with identical shape, undefined for flat windows.
+    """
+    changes = delta(close)
+    gains = moving_average(changes.clip(lower=0), window)
+    magnitude = moving_average(changes.abs(), window)
+    return 100 * gains / magnitude.where(magnitude > 0)
+
+
+def atr(
+    high: pd.Series,
+    low: pd.Series,
+    close: pd.Series,
+    window: int = 14,
+) -> pd.Series:
+    """Average daily true ranges using the preceding close.
+
+    Args:
+        high: Session highs [days].
+        low: Aligned session lows [days].
+        close: Aligned closing prices [days] on the same adjustment basis.
+        window: Number of true ranges to average.
+
+    Returns:
+        Mean true ranges [days] in price units.
+    """
+    previous = delay(close)
+    ranges = pd.concat([high - low, (high - previous).abs(), (low - previous).abs()], axis=1)
+    return moving_average(ranges.max(axis=1, skipna=False), window)
+
+
+def vwap(amount: SeriesOrPanel, volume: SeriesOrPanel, window: int = 1) -> SeriesOrPanel:
+    """Estimate trailing per-share trade value from actual exchange turnover.
+
+    Args:
+        amount: Cash traded [days] or [days, assets].
+        volume: Matching share counts, in shares rather than lots.
+        window: Number of sessions to aggregate.
+
+    Returns:
+        Cash per share with identical shape, missing for zero volume.
+    """
+    shares = volume.rolling(_periods(window)).sum()
+    return amount.rolling(window).sum() / shares.where(shares > 0)
+
+
+def volume_ratio(volume: SeriesOrPanel, window: int = 20) -> SeriesOrPanel:
+    """Scale volume by its full trailing mean.
+
+    Args:
+        volume: Shares traded [days] or [days, assets].
+        window: Sessions including today.
+
+    Returns:
+        Volume ratios matching the input shape.
+    """
+    mean = moving_average(volume, window)
+    return volume / mean.where(mean > 0)
+
+
+def obv(close: SeriesOrPanel, volume: SeriesOrPanel) -> SeriesOrPanel:
+    """Cumulate signed trading volume.
+
+    Args:
+        close: Adjusted prices [days] or [days, assets].
+        volume: Matching daily share counts.
+
+    Returns:
+        On-balance volume of identical shape with a zero initial balance.
+    """
+    direction = np.sign(delta(close))
+    direction.iloc[0] = 0.0
+    return (direction * volume).cumsum()
+
+
+def valuation_factors(panel: pd.DataFrame) -> pd.DataFrame:
+    """Derive earnings yield, book yield and log size on known observations.
+
+    Args:
+        panel: [observations, fields] containing pe_ttm, pb_mrq, total_market_cap.
+
+    Returns:
+        [observations, 3] with columns ep, bp, size and missing invalid values.
+    """
+    pe, pb, capitalization = panel["pe_ttm"], panel["pb_mrq"], panel["total_market_cap"]
+    return pd.DataFrame(
+        {
+            "ep": 1 / pe.where(pe != 0),
+            "bp": 1 / pb.where(pb != 0),
+            "size": np.log(capitalization.where(capitalization > 0)),
+        }
+    )
+
+
+def rank(values: pd.DataFrame) -> pd.DataFrame:
+    """Compute within-session cross-sectional percentile ranks.
+
+    Args:
+        values: Daily signals [days, assets].
+
+    Returns:
+        Average-tie percentile ranks [days, assets].
+    """
+    return values.rank(axis=1, pct=True)
+
+
+def zscore(values: pd.DataFrame) -> pd.DataFrame:
+    """Center and scale each cross section separately.
+
+    Args:
+        values: Daily signals [days, assets].
+
+    Returns:
+        Standardized scores [days, assets], missing for constant cross sections.
+    """
+    scale = values.std(axis=1, ddof=0)
+    return values.sub(values.mean(axis=1), axis=0).div(scale.where(scale > 0), axis=0)
+
+
+def winsorize(values: pd.DataFrame, tail: float = 0.01) -> pd.DataFrame:
+    """Clip each session at its own quantiles.
+
+    Args:
+        values: Daily signals [days, assets].
+        tail: Fraction to clip at each tail in [0, 0.5).
+
+    Returns:
+        Clipped scores [days, assets].
+    """
+    if not 0 <= tail < 0.5:
+        raise ValueError(f"tail 应在 [0, 0.5) 内，收到 {tail!r}")
+    lower = values.quantile(tail, axis=1)
+    upper = values.quantile(1 - tail, axis=1)
+    return values.clip(lower, upper, axis=0)
+
+
+def neutralize(
+    values: pd.DataFrame,
+    industries: pd.DataFrame | None = None,
+    log_size: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    """Residualize scores against known industry indicators and/or log size.
+
+    Args:
+        values: Daily signals [days, assets].
+        industries: Aligned daily industry names [days, assets].
+        log_size: Aligned log market cap [days, assets].
+
+    Returns:
+        Cross-sectional residuals [days, assets], missing for unidentified dates.
+    """
+    if industries is None and log_size is None:
+        raise ValueError("中性化需要 industries 或 log_size")
+    controls = [frame for frame in (industries, log_size) if frame is not None]
+    for frame in controls:
+        if not frame.index.equals(values.index) or not frame.columns.equals(values.columns):
+            raise ValueError("控制变量的日期和证券必须与 values 一致")
+
+    result = pd.DataFrame(np.nan, index=values.index, columns=values.columns)
+    for day, scores in values.iterrows():
+        design = pd.DataFrame({"constant": 1.0}, index=values.columns)
+        mask = scores.notna()
+        if industries is not None:
+            labels = industries.loc[day]
+            mask &= labels.notna()
+            design = pd.get_dummies(labels, dtype=float)
+        if log_size is not None:
+            design = pd.concat([design, log_size.loc[day]], axis=1)
+            mask &= log_size.loc[day].notna()
+        if not mask.any():
+            continue
+        matrix = design.loc[mask].to_numpy(dtype=float)
+        target = scores.loc[mask].to_numpy(dtype=float)
+        coefficients, _, dimension, _ = np.linalg.lstsq(matrix, target, rcond=None)
+        if len(target) > dimension:
+            result.loc[day, mask] = target - matrix @ coefficients
+    return result

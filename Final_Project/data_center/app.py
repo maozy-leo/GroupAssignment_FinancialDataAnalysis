@@ -13,6 +13,7 @@ from dash import ALL, Dash, Input, Output, State, ctx, dcc, html, no_update
 from dash.development.base_component import Component
 from dash.exceptions import PreventUpdate
 
+from .chat import chat_page, register_chat
 from .heatmaps import register_maps
 from .research import register_research, research_page
 from .runtime import DATABASE, DataCenter, SyncInProgress
@@ -53,6 +54,7 @@ def layout() -> html.Div:
             html.Div(id="sync-message", role="status"),
             dcc.Loading(
                 html.Div(id="screen"),
+                target_components={"screen": "children"},
                 type="circle",
                 delay_show=400,
                 color="#19816d",
@@ -94,7 +96,9 @@ def render(
             if view == "research":
                 if center.database != DATABASE.resolve():
                     return [html.P("智能研究仅支持项目 database 中的行情库。", className="empty")], nav, {}
-                return research_page(reader, days, params), nav, {}
+                if params.get("mode") == "form":
+                    return research_page(reader, days, params), nav, {}
+                return chat_page(params, days[0]), nav, {}
 
             if view == "market":
                 page = market_page(reader, day, pinned)
@@ -149,7 +153,11 @@ def create_app(database: Path = DATABASE) -> Dash:
     )
     app.layout = layout()
     register_maps(app, center)
-    register_research(app, center)
+    # Research always reads the project database. A separate market dashboard
+    # must not expose its research callbacks or conversation artifacts.
+    if center.database == DATABASE.resolve():
+        register_research(app, center)
+        register_chat(app, center)
 
     @app.callback(
         Output("screen", "children"),

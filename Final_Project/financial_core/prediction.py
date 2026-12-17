@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 
 from .features import price_history, price_volume_features
+from .machine_learning import purged_folds
 
 MIN_TRAIN = 60
 MIN_TEST = 10
@@ -59,7 +60,7 @@ def _f1(actual: pd.Series, predicted: pd.Series) -> float:
     return float(2 * (actual & predicted).sum() / count) if count else 0.0
 
 
-def _evaluate(rows: pd.DataFrame) -> dict[str, float | None]:
+def evaluate_predictions(rows: pd.DataFrame) -> dict[str, float | None]:
     """Score the classifier and its training-majority control on the same dates.
 
     Args:
@@ -69,6 +70,13 @@ def _evaluate(rows: pd.DataFrame) -> dict[str, float | None]:
         AUC (undefined with a single test class), F1 and accuracy at 0.5, and
         baseline metrics. Average ranks give equal scores half credit.
     """
+    required = {"y_true", "baseline_pred", "proba_up"}
+    if rows.empty or not required <= set(rows):
+        raise ValueError("rows 需要非空的 y_true、baseline_pred 和 proba_up")
+    if not rows[["y_true", "baseline_pred"]].isin([0, 1]).all().all():
+        raise ValueError("y_true、baseline_pred 必须为二元标记")
+    if not rows["proba_up"].between(0, 1).fillna(False).all():
+        raise ValueError("proba_up 必须在 [0, 1] 内")
     actual = rows["y_true"].astype(bool)
     predicted = rows["proba_up"].ge(0.5)
     baseline = rows["baseline_pred"].astype(bool)
@@ -102,26 +110,18 @@ def _walk_forward(
     Returns:
         Fold details [folds, fields] and dated predictions [test dates, fields].
     """
-    if len(labels) < MIN_TRAIN + MIN_TEST:
-        raise ValueError(f"有效预测样本仅 {len(labels)} 条，需至少 {MIN_TRAIN + MIN_TEST} 条")
-    last_initial_label = labels["label_date"].iloc[MIN_TRAIN - 1]
-    test_days = labels.loc[start:].index
-    test_days = test_days[test_days > last_initial_label]
-    if len(test_days) < MIN_TEST:
-        raise ValueError(
-            f"评分期内仅有 {len(test_days)} 条可评估样本，"
-            f"需要至少 {MIN_TRAIN} 条已实现训练标签和 {MIN_TEST} 条测试记录"
-        )
-
-    n_folds = min(MAX_FOLDS, len(test_days) // MIN_TEST)
+    splits = purged_folds(
+        labels["label_date"],
+        start,
+        min_train=MIN_TRAIN,
+        min_test=MIN_TEST,
+        max_folds=MAX_FOLDS,
+    )
     folds: list[dict] = []
     predictions: list[pd.DataFrame] = []
-    for index in range(n_folds):
-        lo = index * len(test_days) // n_folds
-        hi = (index + 1) * len(test_days) // n_folds
-        testing = labels.loc[test_days[lo:hi]].copy()
-        # Using actual label dates keeps the gap valid across suspensions.
-        training = labels[labels["label_date"] < testing.index[0]]
+    for index, (train_days, test_days) in enumerate(splits):
+        testing = labels.loc[test_days].copy()
+        training = labels.loc[train_days]
         testing["fold"] = index + 1
         testing["baseline_pred"] = int(training["y_true"].mean() >= 0.5)
         testing["proba_up"] = _probabilities(
@@ -137,7 +137,7 @@ def _walk_forward(
                 "test_end_date": testing.index[-1],
                 "n_train": len(training),
                 "n_test": len(testing),
-                **_evaluate(testing),
+                **evaluate_predictions(testing),
             }
         )
     return pd.DataFrame(folds), pd.concat(predictions).reset_index()
@@ -188,7 +188,7 @@ def predict(
         "horizon": horizon,
     }
     summary = {
-        **_evaluate(predictions),
+        **evaluate_predictions(predictions),
         "n_folds": len(folds),
         "n_samples": len(predictions),
         "latest_proba_up": float(probability),
