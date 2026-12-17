@@ -60,7 +60,7 @@ def _f1(actual: pd.Series, predicted: pd.Series) -> float:
     return float(2 * (actual & predicted).sum() / count) if count else 0.0
 
 
-def evaluate_predictions(rows: pd.DataFrame) -> dict[str, float | None]:
+def _classification_scores(rows: pd.DataFrame) -> dict[str, float | None]:
     """Score the classifier and its training-majority control on the same dates.
 
     Args:
@@ -95,6 +95,40 @@ def evaluate_predictions(rows: pd.DataFrame) -> dict[str, float | None]:
         "baseline_f1": _f1(actual, baseline),
         "baseline_accuracy": float(actual.eq(baseline).mean()),
     }
+
+
+def evaluate_predictions(rows: pd.DataFrame) -> dict[str, float | int | None]:
+    """Compute pooled scores and, if available, equally weighted fold scores.
+
+    Args:
+        rows: Out-of-sample predictions [test sessions, fields] with y_true,
+            baseline_pred and proba_up. An optional integer fold identifies
+            the model used to generate each forecast.
+
+    Returns:
+        Pooled scores and optional per-fold means, sample deviations for AUC
+        and F1, total folds, and folds with both classes. Single-class folds
+        only drop out of the AUC calculations.
+    """
+    scores: dict[str, float | int | None] = dict(_classification_scores(rows))
+    if "fold" not in rows:
+        return scores
+    if rows["fold"].isna().any() or not pd.api.types.is_integer_dtype(rows["fold"]):
+        raise ValueError("fold 应为无缺失的整数折编号")
+
+    # Pooling ranks across separately fitted models can reverse the ranking
+    # observed within each fold. Report both without replacing the pooled AUC.
+    folds = pd.DataFrame([
+        _classification_scores(group) for _, group in rows.groupby("fold", sort=False)
+    ])
+    scores["n_folds"] = len(folds)
+    scores["n_auc_folds"] = int(folds["auc"].count())
+    for name, values in folds.items():
+        valid = values.dropna()
+        scores[f"fold_mean_{name}"] = float(valid.mean()) if len(valid) else None
+        if name in {"auc", "f1"}:
+            scores[f"fold_std_{name}"] = float(valid.std()) if len(valid) > 1 else None
+    return scores
 
 
 def _walk_forward(
@@ -137,7 +171,7 @@ def _walk_forward(
                 "test_end_date": testing.index[-1],
                 "n_train": len(training),
                 "n_test": len(testing),
-                **evaluate_predictions(testing),
+                **_classification_scores(testing),
             }
         )
     return pd.DataFrame(folds), pd.concat(predictions).reset_index()
@@ -189,7 +223,6 @@ def predict(
     }
     summary = {
         **evaluate_predictions(predictions),
-        "n_folds": len(folds),
         "n_samples": len(predictions),
         "latest_proba_up": float(probability),
     }

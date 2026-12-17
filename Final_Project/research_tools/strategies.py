@@ -163,12 +163,21 @@ def _run(sample: Sample, config: BacktestConfig) -> BacktestResult:
     history = dates.lt(pd.Timestamp(sample.start))
     require_samples(dates[history].nunique(), _warmup(config), "预热交易日")
     require_samples(dates[~history].nunique(), 2, "评分交易日")
-    return run_backtest(
+    result = run_backtest(
         sample.prices,
         sample.start,
         sample.end,
         config,
     )
+    scores = result.segments.set_index("period")["sharpe"]
+    # Preserve an undefined Sharpe on a flat or one-day segment.
+    change = scores["OOS"] - scores["IS"] if scores.notna().all() else None
+    summary = result.metrics.assign(
+        is_sharpe=scores["IS"],
+        oos_sharpe=scores["OOS"],
+        sharpe_decay=change,
+    )
+    return replace(result, metrics=summary)
 
 
 def _ledger(result: BacktestResult, call: Experiment) -> None:
@@ -197,7 +206,7 @@ def _ledger(result: BacktestResult, call: Experiment) -> None:
     capabilities=("strategy_backtest", "performance_evaluation"),
 )
 def backtest_strategy(params: BacktestRequest, call: Experiment) -> str:
-    """对单资产或多资产运行日频策略回测，输出费后净值与持有基准。
+    """回测日频策略，输出费后净值、持有基准和样本内外夏普变化。
 
     Args:
         params: Signal, dataset, benchmark and execution assumptions.
@@ -347,9 +356,45 @@ def _variants(params: Sensitivity) -> list[BacktestConfig]:
     raise ValueError("买入持有策略没有可变信号参数")
 
 
-@RESEARCH_REGISTRY.register("robustness", COMPARISON, components=("backtest_strategy",))
+def _record_sensitivity(table: pd.DataFrame, call: Experiment) -> None:
+    """Select on in-sample Sharpe only and report the holdout result.
+
+    Args:
+        table: Aligned strategy grid [variants, metrics] in request order.
+        call: Experiment receiving comparable counts and the selected row.
+
+    Returns:
+        None. Ties use the first requested variant. Undefined holdout ratios
+        never change which configuration is selected in sample.
+    """
+    holdout = table["oos_sharpe"].dropna()
+    call.metrics["valid_oos_variants"] = len(holdout)
+    call.metrics["positive_oos_variants"] = int(holdout.gt(0).sum())
+    candidates = table.dropna(subset=["is_sharpe"])
+    if candidates.empty:
+        call.warnings.append("所有参数的样本内夏普均无定义，未选择参数。")
+        return
+
+    selected = candidates.loc[candidates["is_sharpe"].idxmax()]
+    call.metrics.update({
+        "best_is_variant": selected["variant"],
+        "best_is_sharpe": selected["is_sharpe"],
+        "best_is_oos_sharpe": selected["oos_sharpe"],
+    })
+    call.warnings.append(
+        "按样本内夏普最高选取参数，并列时取首项。样本外正值数仅统计夏普可定义的组合。"
+        "夏普变化按样本外减样本内计算。"
+    )
+
+
+@RESEARCH_REGISTRY.register(
+    "robustness",
+    COMPARISON,
+    components=("backtest_strategy",),
+    capabilities=("out_of_sample_stability",),
+)
 def parameter_sensitivity(params: Sensitivity, call: Experiment) -> str:
-    """比较预先指定的窗口，省略网格时扰动双均线快线或动量回看期。
+    """比较各参数的样本内外夏普，按样本内表现选择参数并复核其样本外表现。
 
     Args:
         params: Base strategy and optional explicit parameter grid.
@@ -359,6 +404,7 @@ def parameter_sensitivity(params: Sensitivity, call: Experiment) -> str:
         Description of the sensitivity analysis.
     """
     _comparison(params, _variants(params), call)
+    _record_sensitivity(call.tables["comparison"], call)
     return "已完成策略参数敏感性检验"
 
 
@@ -575,5 +621,7 @@ def evaluate_strategy(params: Assessment, call: Experiment) -> str:
         )
         call.tables[name] = table
         call.metrics.update(_grid_metrics(table, name))
+        if name == "sensitivity":
+            _record_sensitivity(table, call)
 
     return f"已完成 {_label(base)} 策略综合评估"

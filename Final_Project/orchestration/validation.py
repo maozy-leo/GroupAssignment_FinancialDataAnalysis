@@ -593,3 +593,57 @@ def check_event(scope: Scope, tables: Tables) -> str:
     _match(metrics["n_candidates"], len(candidates), "候选事件数")
     _match(metrics["mean_car"], events["car"].mean(), "平均累计异常收益")
     return f"核对 {len(events)} 个完整事件及 {len(rows)} 条同业对照记录。"
+
+
+def check_event_evidence(result: dict, refs: dict, context: ArtifactContext) -> str:
+    """Verify pair membership, panel weights or daily arithmetic from stored evidence.
+
+    Args:
+        result: Successful registered matching, window or panel result.
+        refs: References by evidence type for this result.
+        context: Current task and transitive input permissions.
+
+    Returns:
+        Short description of the actual checks, separately for each operation.
+    """
+    metrics = result["metrics"]
+    if result["tool"] == "match_controls":
+        members = context.read_table(refs["matches"])
+        groups = members.groupby("event_id")
+        _require(not members.duplicated(["event_id", "symbol"]).any(), "匹配成员重复")
+        _require(groups.is_treated.sum().eq(1).all(), "事件需有唯一处理股")
+        _require(groups.industry.nunique().eq(1).all(), "对照行业与事件股不一致")
+        _require(groups.event_date.nunique().eq(1).all(), "匹配日期不一致")
+        _match(groups.symbol.transform("size") - 1, members.n_controls_in_set, "对照数")
+        _match(metrics["n_matched"], groups.ngroups, "匹配事件数")
+        _match(metrics["n_controls"], len(members) - groups.ngroups, "匹配对照总数")
+        return "已检查同日同行业、唯一处理股和匹配数量"
+
+    if result["tool"] == "estimate_matched_did":
+        panel = context.read_table(refs["matched_panel"])
+        _match(panel.treated, panel.symbol.eq(panel.member), "处理组")
+        _match(panel.post, panel.date.ge(panel.event_date), "事件后标志")
+        _match(len(panel), metrics["n_obs"], "面板记录数")
+        _match(panel.symbol.nunique(), metrics["n_symbols"], "处理股聚类数")
+        weights = panel.groupby(["event_date", "symbol", "relative_day", "treated"]).weight.sum()
+        _require(weights.le(1 + 1e-10).all() and weights.gt(0).all(), "组内权重越界")
+        return "已核对双向固定效应面板的分组、日历、权重上界和聚类数"
+
+    parameters = result["provenance"]["parameters"]
+    rows = context.read_table(parameters["artifact_id"])
+    valid = rows.dropna(subset=["ar"])
+    _match(valid.ar, valid.stock_return - valid.peer_return, "逐日异常收益")
+    keys = ["event_date", "symbol"]
+    cars = context.read_table(refs["event_cars"]).set_index(keys)
+    _require(cars.index.is_unique, "事件窗口存在重复事件")
+    _match(metrics["n_events"], len(cars), "共同事件数")
+    required = {day for lo, hi in parameters["windows"] for day in range(lo, hi + 1)}
+    size = valid.loc[valid.relative_day.isin(required)].groupby(keys).relative_day.nunique()
+    _require(set(size[size.eq(len(required))].index) == set(cars.index), "共同样本错误")
+    for lo, hi in parameters["windows"]:
+        label = f"[{lo},{hi}]"
+        subset = valid.loc[valid.relative_day.between(lo, hi)]
+        rebuilt = subset.groupby(keys).ar.sum().reindex(cars.index)
+        _match(cars[label], rebuilt, f"{label} 分事件累计收益")
+        _match(metrics[f"{label}_mean_car"], rebuilt.mean(), f"{label} 平均累计收益")
+    return f"已用个股和对照收益复算 {len(cars)} 个共同事件的各窗口 CAR"

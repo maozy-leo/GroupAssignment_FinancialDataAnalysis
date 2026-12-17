@@ -12,6 +12,7 @@ flowchart TD
     P --> T[Tool Agent]
     T -->|无合适工具组合| C[Code Agent]
     D --> L2[Tool Registry 和 Research Tools]
+    N[离线 Notebook] -->|MemoryContext| L2
     T --> L2
     C --> W[独立 Docker Worker]
     W --> L1[Financial Core]
@@ -41,6 +42,16 @@ flowchart TD
 | [Verifier](../orchestration/independent.py) | 根据原始问题、执行前声明的方法、列结构与指标名称，在另一组隔离容器中独立实现并复算自定义指标。不能读取原始程序、测试或观测值。 |
 | [Reviewer Agent](../orchestration/assessment.py) | 校验文件、净值、信号时序和样本分段，按日核对换手和费用。独立复核预测标签、事件窗口、因子分组、组合约束与双重差分结果。可拒绝报告或要求补做实验。 |
 | Report Agent | 优先回答问题，再给出数据口径、方法、复核结果和局限。模型选择关键指标并提出可选的后续实验，本地程序按来源读取数值。 |
+
+全市场事件由 [Planner 与 Tool 的事件规划](../orchestration/event_plans.py)串联注册工具。只有明确的事件任务能使用全市场数据。输入「全市场摘帽，比较非 ST 和持续 ST 对照，做匹配和 DID」可在同一份事件清单上比较两种对照。输入「全市场涨跌停后 5 日和 20 日的收益，每类抽取 30 个事件」可按事件类型比较多窗口收益。多窗口统计使用各自组内的共同完整事件。
+
+[离线 Notebook](../notebooks/README.md) 直接调用同一个注册中心，表引用只在当前内核的 `Study` 实例中有效。运行这些研究不会建立聊天会话。
+
+### 时间序列、树模型和约束配置
+
+[六个在线案例](../notebooks/records/README.md) 按研究问题和 Notebook 对照保存。在线规划读取注册工具的可选输入、枚举与分组参数，数据编号来自上游任务。无 API 时，本地规划器通过 [market_plans](../orchestration/market_plans.py) 识别常见的时序、分类和配置问题。复杂实验可以直接在 Notebook 传入完整参数。
+
+[本地数值复核](../orchestration/market_validation.py) 从行情和明细重新构造预测标签、交易日边界、误差、超损率、权重约束和费用。分类器的扩张训练窗只使用标签已到期的样本。时序预测的 `window` 与事件研究窗口分开。滚动配置的调仓间隔按交易日计，每个成本情景单独绑定。报告从核验后的指标计算概率校准差、删组差和费后组合差值，以免把总体分数与逐折表现混为一谈。
 
 ## 任务图和反馈
 

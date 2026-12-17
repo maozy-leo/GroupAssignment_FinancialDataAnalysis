@@ -12,6 +12,8 @@ from workspace.artifacts import ArtifactContext
 
 from .coding import CodeAgent
 from .design import Design, Scope, Step, Task
+from .event_plans import EVENT_INPUTS, EVENT_LABELS, POOL_LABELS, event_steps
+from .market_plans import ALLOCATIONS, MARKET_METHODS, TIME_SERIES
 from .model import Model
 
 
@@ -32,6 +34,10 @@ OFFLINE_TOOLS = {
     "attribution": "risk_attribution",
     "prediction": "train_predictor",
     "event": "event_study",
+    "limits": "price_limits",
+    "benchmark": "build_benchmark",
+    "quality": "data_quality_report",
+    "asof": "asof_lookup",
     "did": "estimate_did",
 }
 
@@ -40,6 +46,14 @@ OFFLINE_TOOLS = {
 HOST_INPUTS = {
     "execution", "parameters", "dataset_id", "artifact_id", "outcome", "treated", "post",
 }
+
+
+def _automatic(tool: str) -> set[str]:
+    """Keep local model windows separate from the shared event-study window."""
+    fields = (Scope.model_fields.keys() - {"factor", "strategy"}) | HOST_INPUTS
+    if tool in TIME_SERIES:
+        fields.discard("window")
+    return fields
 
 
 class Routing(StrictModel):
@@ -136,7 +150,7 @@ class DataAgent:
             return [RESEARCH_REGISTRY.invoke(job.request("inspect_dataset", {}), job.context)]
         objectives = {task.objective for task in job.design.tasks}
         warmup = max([scope.lookback + 1, 120, *(item.slow for item in scope.variants)])
-        if objectives.intersection({"prediction", "custom", "robustness", "sensitivity", "study"}):
+        if objectives.intersection({"prediction", "custom", "robustness", "sensitivity", "study", "asof"}):
             warmup = max(warmup, 300)
         results = []
         universe = scope.universe
@@ -158,7 +172,7 @@ class DataAgent:
             "warmup": warmup,
             # Replanning can switch from a registered method to a custom diagnostic.
             # Freeze the same columns on both routes to preserve snapshot identity.
-            "include_fundamentals": bool(objectives.intersection({"custom", "study"})),
+            "include_fundamentals": bool(objectives & {"custom", "study", "benchmark", "asof"}),
         }
         prepared = self._resolve(job, job.request("prepare_dataset", params))
         if prepared.error:
@@ -278,7 +292,14 @@ def _inputs(job: Assignment, step: Step) -> dict:
     scope = job.design.scope
     tool = step.tool
     if tool == "event_study":
-        return scope.model_dump(include={"start", "end", "direction", "window"})
+        return {**scope.model_dump(include={"start", "end", "direction", "window"}), **step.inputs}
+    if tool == "detect_events":
+        return {**step.inputs, "start": scope.start, "end": scope.end}
+    if tool in EVENT_INPUTS:
+        params = {**step.inputs, "artifact_id": job.reference(EVENT_INPUTS[tool])}
+        if tool in {"matched_event_study", "estimate_matched_did"}:
+            params["end"] = scope.end
+        return params
     references = {
         "plot_equity": "equity_curve",
         "plot_factor_analysis": "factor_daily",
@@ -287,6 +308,8 @@ def _inputs(job: Assignment, step: Step) -> dict:
     if tool in references:
         return {"artifact_id": job.reference(references[tool])}
     params = {}
+    if tool == "asof_lookup":
+        params.update(start=scope.start, end=scope.end)
     if tool in {
         "backtest_strategy", "compare_strategies", "transaction_cost_test", "stress_test",
         "parameter_sensitivity", "evaluate_strategy", "compare_benchmark", "walk_forward_test",
@@ -301,6 +324,16 @@ def _inputs(job: Assignment, step: Step) -> dict:
             params["include_composite"] = scope.include_composite
         else:
             params["horizon"] = scope.horizon
+    elif tool in TIME_SERIES or tool in ALLOCATIONS:
+        fields = RESEARCH_REGISTRY[tool].model.model_fields
+        if "max_weight" in fields:
+            params["max_weight"] = scope.max_weight
+        if "lookback" in fields:
+            params["lookback"] = scope.lookback
+        if "oos_start" in fields:
+            if fields["oos_start"].is_required() and not scope.oos_start:
+                raise ValueError(f"{tool} 需要指定样本外起始日，例如「样本外从 2024-01-01」")
+            params["oos_start"] = scope.oos_start
     elif tool in {"optimize_portfolio", "evaluate_allocation"}:
         params["max_weight"] = scope.max_weight
         if tool == "evaluate_allocation":
@@ -355,7 +388,7 @@ def _expand_step(scope: Scope, step: Step) -> list[Step]:
     fields = RESEARCH_REGISTRY[tool].model.model_fields
     if {"dataset_id", "artifact_id", "universe", "start", "end"} & step.inputs.keys():
         raise ValueError("工具选择不能修改冻结的行情与产物引用")
-    bound = (Scope.model_fields.keys() - {"factor"}) | HOST_INPUTS | {"strategies"}
+    bound = _automatic(tool) | {"strategy", "strategies"}
     inputs = {key: value for key, value in step.inputs.items() if key not in bound}
     if "weights" in fields and isinstance(inputs.get("weights"), list):
         weights = inputs["weights"]
@@ -417,8 +450,7 @@ def _capability(spec: dict) -> dict:
         Compact method metadata that separates model choices from host inputs.
     """
     fields = spec["input_schema"]["properties"].keys()
-    frozen = Scope.model_fields.keys() - {"factor", "strategy"}
-    frozen |= HOST_INPUTS
+    frozen = _automatic(spec["name"])
     options = fields - frozen
     if "strategy" in options:
         options.remove("strategy")
@@ -435,12 +467,23 @@ def _capability(spec: dict) -> dict:
         description += "含训练标签边界隔离、逐折验证、AUC、F1、准确率和多数类基准。"
     if "did_panel" in outputs:
         description += "按日收益，含干预前中点时间安慰剂。"
+    details = {}
+    if spec["name"] in MARKET_METHODS:
+        # Preserve enum choices and nested allocation bounds without exposing
+        # the long, host-only quote selection schema to the routing model.
+        schema = spec["input_schema"]
+        details["parameters"] = {
+            key: schema["properties"][key] for key in sorted(options)
+        }
+        if "$defs" in schema:
+            details["definitions"] = schema["$defs"]
     return {
         "name": spec["name"],
         "description": description,
         "capabilities": spec["capabilities"],
         "automatic": sorted(fields & frozen),
         "inputs": sorted(options),
+        **details,
         "outputs": [name for name in outputs if name != "prices"],
         "components": spec["components"],
     }
@@ -476,7 +519,8 @@ class ToolAgent:
         manifests = RESEARCH_REGISTRY.catalog()
         catalog = {
             item["name"]: item for item in manifests
-            if item["category"] != "data" and item["name"] != "event_study"
+            if item["category"] != "data"
+            and (item["category"] != "event" or item["name"] == "estimate_did")
         }
         context = {
             "question": question,
@@ -508,7 +552,13 @@ class ToolAgent:
             "成本检验自动按策略展开并一次覆盖 cost_multipliers 的全部档位。"
             '等权直接填 inputs={}，非等权 weights 为股票代码到权重的字典。'
             "独立风险归因或分股风险贡献选 risk_attribution，普通风险分析用 analyze_risk。"
-            "样本外最小方差配置对照含分股贡献时只用 evaluate_allocation。已有图表不要重复生成。",
+            "固定权重的单次样本外最小方差对照用 evaluate_allocation。"
+            "收益或篮子约束用 optimize_mean_variance、efficient_frontier，滚动重估用 rolling_allocation。"
+            "每种配置方案单独传入相应参数。group_caps 每项含 symbols 数组和上限小数 cap。"
+            "收益门槛用小数，只有指定效用优化时才给静态优化传 risk_aversion。"
+            "AR 和 GARCH 的 window 为估计日数，与事件窗口无关。双向协整分别指定 dependent。"
+            "比较树分类器用 compare_tree_models，默认四模型，另有按组消融和独立校准，不需要单独评分。"
+            "有 parameters 的按其 schema 填写，除明确要求外沿用默认值。已有图表不要重复生成。",
             context,
             Routing,
         )
@@ -555,7 +605,23 @@ class ToolAgent:
         if job.task.route is not None:
             return _expand_route(job.design.scope, job.task.route)
 
+        scope = job.design.scope
+        if job.task.objective == "event" and scope.events:
+            return [
+                Step(tool=tool, inputs=inputs)
+                for tool, inputs in event_steps(scope.events, scope.window, scope.event_windows)
+            ]
         direct = OFFLINE_TOOLS.get(job.task.objective)
+        if direct == "build_benchmark":
+            method = "mcap" if "市值" in job.question else "equal"
+            return [Step(tool=direct, inputs={"method": method})]
+        if direct == "asof_lookup":
+            fields = {
+                "市值": "total_market_cap", "市盈率": "pe_ttm", "市净率": "pb_mrq",
+                "行业": "industry", "收盘": "adj_close", "成交量": "volume", "成交额": "amount",
+            }
+            requested = [key for label, key in fields.items() if label in job.question]
+            return [Step(tool=direct, inputs={"fields": requested or ["adj_close"]})]
         if not direct:
             method = job.task.custom_predictor or job.task.goal
             raise ValueError(f"离线工具无法实现「{method}」，请启用在线研究后重试。")
@@ -591,9 +657,27 @@ class ToolAgent:
             return [self.coder.run(request, job.context)]
 
         results = []
+        event_type = ""
+        pool = ""
         for step in steps:
             request = job.request(step.tool, _inputs(job, step))
             result = RESEARCH_REGISTRY.invoke(request, job.context)
+            # A task may compare several event families or reuse one event
+            # table with different pools. Carry that identity into each citation.
+            if step.tool == "detect_events":
+                event_type, pool = step.inputs["event_type"], ""
+                result.summary = result.summary.replace(event_type, EVENT_LABELS[event_type], 1)
+            elif step.tool == "event_study":
+                event_type = "st_" + request.inputs["direction"]
+            elif step.tool == "get_event_features":
+                pool = step.inputs["control_pool"]
+            if event_type and not result.error:
+                label = EVENT_LABELS[event_type]
+                if pool:
+                    label += f" · {POOL_LABELS[pool]}"
+                result.provenance["event_label"] = label
+                if step.tool in EVENT_INPUTS:
+                    result.summary = f"{label} · {result.summary}"
             if step.tool in {"transaction_cost_test", "stress_test"} and not result.error:
                 inputs = result.provenance["parameters"]
                 windows = inputs.get("parameters", {})

@@ -11,8 +11,10 @@ from workspace.artifacts import ArtifactContext
 
 from .budget import BudgetExceeded
 from .design import Design, Task
+from .market_plans import MARKET_METHODS
 from .model import Model
 from .operators import Assignment, DataAgent, ToolAgent
+from .report_tables import method_label
 
 
 class Scheduler:
@@ -99,6 +101,10 @@ class Scheduler:
                             label += item.summary.split(" · ")[0] + " · "
                         if item.tool == "train_predictor":
                             label += f"{item.provenance['parameters']['horizon']} 日 · "
+                        if item.tool in MARKET_METHODS:
+                            label += method_label(item.tool, item.provenance["parameters"]) + " · "
+                        if event := item.provenance.get("event_label"):
+                            label += f"{event} · "
                         reply["artifacts"].append({
                             **reference.model_dump(),
                             "caption": label,

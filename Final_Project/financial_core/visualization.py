@@ -269,3 +269,55 @@ def plot_risk_attribution(table: pd.DataFrame) -> bytes:
         with BytesIO() as image:
             canvas.print_png(image)
             return image.getvalue()
+
+
+def plot_event_curve(curve: pd.DataFrame) -> bytes:
+    """Draw a daily event profile and cumulative path on distinct scales.
+
+    Args:
+        curve: Ordered daily estimates [relative days, fields] in decimals,
+            with mean_ar, cluster_se and mean_car starting at day zero.
+
+    Returns:
+        PNG bytes with relative session numbers and percentage units.
+    """
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+    from matplotlib.ticker import MaxNLocator, PercentFormatter
+
+    with _DRAW_LOCK:
+        figure = Figure(figsize=(9, 5), dpi=130, layout="constrained")
+        canvas = FigureCanvasAgg(figure)
+        daily, total = figure.subplots(2)
+        days = curve["relative_day"]
+        daily.bar(
+            days,
+            curve.mean_ar,
+            color="#236c86",
+            width=0.75,
+        )
+        daily.axvline(
+            0,
+            color="#bd603b",
+            linestyle="--",
+            linewidth=1,
+        )
+        daily.set_title("Daily abnormal return", loc="left", fontweight="bold")
+        after = curve.loc[days.ge(0)]
+        total.plot(
+            after.relative_day,
+            after.mean_car,
+            color="#087f77",
+            marker=".",
+        )
+        total.set_title("Cumulative abnormal return from day 0", loc="left", fontweight="bold")
+        total.set_xlabel("Trading sessions relative to event")
+        for axis in (daily, total):
+            axis.yaxis.set_major_formatter(PercentFormatter(1))
+            axis.xaxis.set_major_locator(MaxNLocator(integer=True))
+            axis.axhline(0, color="#78909c", linewidth=0.7)
+            axis.grid(axis="y", color="#e4ebf1")
+            axis.spines[:].set_visible(False)
+        with BytesIO() as image:
+            canvas.print_png(image)
+            return image.getvalue()

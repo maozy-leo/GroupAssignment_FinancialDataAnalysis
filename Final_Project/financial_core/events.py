@@ -1,7 +1,8 @@
-"""Descriptive ST event returns, reconstructed from the local market database."""
+"""Descriptive event returns and comparisons over common event samples."""
 
 from __future__ import annotations
 
+import numpy as np
 import pandas as pd
 
 from .data import date_range, market_connection
@@ -167,3 +168,133 @@ def study_st(
             },
         ).df()
     return _summarize(observations, window)
+
+
+def _window_days(windows: list[list[int]]) -> list[int]:
+    """Validate inclusive session pairs and return the union of requested days."""
+    if not 1 <= len(windows) <= 20:
+        raise ValueError(f"windows 应有 1 至 20 个窗口，收到 {len(windows)} 个")
+    days: set[int] = set()
+    for pair in windows:
+        if (
+            not isinstance(pair, (list, tuple))
+            or len(pair) != 2
+            or any(type(day) is not int for day in pair)
+        ):
+            raise ValueError(f"windows 每项应为两个整数，收到 {pair!r}")
+        first, last = pair
+        if not -60 <= first <= last <= 60:
+            raise ValueError(f"windows 应满足 -60 ≤ 起点 ≤ 终点 ≤ 60，收到 {pair!r}")
+        days.update(range(first, last + 1))
+    if len(set(map(tuple, windows))) != len(windows):
+        raise ValueError("windows 不能重复")
+    return sorted(days)
+
+
+def _cluster_error(cars: pd.Series) -> float | None:
+    """Return the intercept-only cluster-robust standard error of mean CAR."""
+    scores = (cars - cars.mean()).groupby(level="symbol").sum()
+    count = len(scores)
+    if count < 2:
+        return None
+    return float(np.sqrt(scores.pow(2).sum() * count / (count - 1)) / len(cars))
+
+
+def summarize_windows(
+    observations: pd.DataFrame,
+    windows: list[list[int]],
+) -> dict[str, pd.DataFrame]:
+    """Compare arithmetic CARs on one complete, equally weighted event sample.
+
+    Args:
+        observations: Daily rows [event sessions, fields] keyed by event_date,
+            symbol and integer relative_day. ar is a decimal abnormal return.
+        windows: Distinct inclusive [first, last] trading-day pairs in [-60, 60].
+
+    Returns:
+        Metrics [1, counts], window_summary [windows, estimates] and event_cars
+        [complete events, keys + windows]. Standard errors cluster on symbol
+        and are undefined for a single cluster.
+    """
+    days = _window_days(windows)
+    keys = [*EVENT_KEYS, "relative_day"]
+    missing = {*keys, "ar"}.difference(observations)
+    if missing or observations.empty:
+        raise ValueError(f"observations 不能为空，缺少列 {sorted(missing)}")
+    if observations[keys].isna().any().any() or observations.duplicated(keys).any():
+        raise ValueError("事件日期、证券、相对交易日组成的主键不可缺失或重复")
+    if not pd.api.types.is_integer_dtype(observations["relative_day"]):
+        raise ValueError("relative_day 必须为整数交易日")
+    if not pd.api.types.is_numeric_dtype(observations["ar"]):
+        raise ValueError("ar 必须为数值型异常收益")
+
+    # Select before pivoting so unrequested sessions cannot change eligibility.
+    selected = observations.loc[observations["relative_day"].isin(days)]
+    panel = selected.pivot(index=EVENT_KEYS, columns="relative_day", values="ar")
+    complete = panel.reindex(columns=days).replace([np.inf, -np.inf], np.nan).dropna()
+    if complete.empty:
+        raise ValueError(f"没有完整覆盖 windows={windows} 的共同事件")
+
+    cars = pd.DataFrame(index=complete.index)
+    summaries: list[dict] = []
+    for first, last in windows:
+        label = f"[{first},{last}]"
+        values = complete.loc[:, first:last].sum(axis=1)
+        cars[label] = values
+        summaries.append({
+            "window": label,
+            "mean_car": values.mean(),
+            "median_car": values.median(),
+            "cluster_se": _cluster_error(values),
+            "positive_share": values.gt(0).mean(),
+        })
+    counts = {
+        "n_candidates": len(observations[EVENT_KEYS].drop_duplicates()),
+        "n_events": len(cars),
+        "n_symbols": cars.index.get_level_values("symbol").nunique(),
+    }
+    return {
+        "metrics": pd.DataFrame([counts]),
+        "window_summary": pd.DataFrame(summaries),
+        "event_cars": cars.reset_index(),
+    }
+
+
+def event_diagnostics(observations: pd.DataFrame) -> dict[str, pd.DataFrame]:
+    """Compute a daily AR path and a joint pre-event diagnostic on complete paths.
+
+    Args:
+        observations: One row per event session [events × days, fields] on a
+            continuous grid, with arithmetic AR in decimals.
+
+    Returns:
+        Daily curve [relative days, fields] and one row of pretrend measures.
+        Compares days -10 to -2 with -1 when available. The cluster Wald
+        statistic uses an asymptotic chi-square reference and requires full rank.
+    """
+    from scipy.stats import chi2
+
+    panel = observations.pivot(index=EVENT_KEYS, columns="relative_day", values="ar").dropna()
+    if panel.empty or 0 not in panel:
+        raise ValueError("没有覆盖事件日的完整样本")
+    average = panel.mean()
+    curve = average.rename("mean_ar").to_frame()
+    curve["cluster_se"] = panel.apply(_cluster_error)
+    curve["mean_car"] = average.loc[0:].cumsum()
+    curve["n_events"] = len(panel)
+    previous = panel.columns[(panel.columns >= -10) & (panel.columns < -1)]
+    diagnostics = {"pretrend_days": len(previous), "pretrend_wald": None, "pretrend_p_value": None}
+    if len(previous) and -1 in panel:
+        differences = panel[previous].sub(panel[-1], axis=0)
+        coefficients = differences.mean()
+        scores = differences.sub(coefficients).groupby(level="symbol").sum()
+        groups = len(scores)
+        if groups > len(previous):
+            covariance = scores.T @ scores * (groups / (groups - 1) / len(panel) ** 2)
+            if np.linalg.matrix_rank(covariance) == len(previous):
+                wald = float(coefficients @ np.linalg.solve(covariance, coefficients))
+                diagnostics.update(
+                    pretrend_wald=wald,
+                    pretrend_p_value=float(chi2.sf(wald, len(previous))),
+                )
+    return {"curve": curve.reset_index(), "pretrend": pd.DataFrame([diagnostics])}

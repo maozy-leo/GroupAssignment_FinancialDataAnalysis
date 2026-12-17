@@ -23,12 +23,20 @@ from .findings import (
     finish_report,
     qualitative,
 )
+from .market_plans import MARKET_METHODS, TREE_MODELS
+from .market_validation import check_market_study
 from .model import Model
-from .report_tables import allocation_comparison, comparison_overview, render_sections
+from .report_tables import (
+    allocation_comparison,
+    comparison_note,
+    comparison_overview,
+    render_sections,
+)
 from .validation import (
     check_allocation,
     check_did,
     check_event,
+    check_event_evidence,
     check_factors,
     check_forecast_labels,
     check_prediction,
@@ -93,6 +101,10 @@ def _method_details(result: dict) -> dict:
         "methodology", "fold_boundaries",
     )
     details = {"parameters": parameters, **{key: source[key] for key in fields if key in source}}
+    if note := comparison_note(result["tool"], result["metrics"]):
+        details["checked_comparison"] = note
+    if "event_label" in source:
+        parameters["event_label"] = source["event_label"]
     plots = [
         ref["type"] for ref in result.get("artifacts", []) if ref.get("format") == "png"
     ]
@@ -302,12 +314,16 @@ class ReviewerAgent:
                 refs = {ref["type"]: ref["id"] for ref in result["artifacts"]}
                 metrics = result["metrics"]
                 method = result["tool"]
+                if method in MARKET_METHODS:
+                    checks.append(check_market_study(result, refs, context))
                 if method in {"analyze_risk", "risk_attribution"}:
                     checks.append(check_risk(result, refs, context))
                 if method == "evaluate_allocation":
                     checks.append(check_allocation(result, refs, context))
                 if method == "estimate_did" and "did_panel" in refs:
                     checks.append(check_did(result, refs, context))
+                if method in {"match_controls", "summarize_event_windows", "estimate_matched_did"}:
+                    checks.append(check_event_evidence(result, refs, context))
                 if method == "compare_factors" and result["provenance"]["parameters"].get("horizons"):
                     checks.append(check_factors(result, refs, context))
                 if method in {"event_study", "train_predictor"}:
@@ -454,6 +470,9 @@ class ReportAgent:
             "实验报告和综合报告用两三句中文在 text 回答问题，解释实测差异和局限。"
             "解释仅依据已核验数据，不得杜撰方向、原因或历史结论。区分样本内外、毛收益和费后收益。"
             "无对照不做成本归因，不把方向差异解释为显著性或因果，不把模拟干预解释为因果。"
+            "系数没有相应检验时不得说显著或不显著。以本地复核为准，不可把协整检验当作调整系数检验。"
+            "有 checked_comparison 的研究仅选择 highlights 和建议，text 留空。"
+            "数值与升降方向将由本地输出。"
             "text 不含阿拉伯数字、证券代码、链接、Markdown 或买卖建议。"
             + FOLLOWUP_INSTRUCTION,
             {**context, "sources": sources.catalog()},
@@ -468,6 +487,11 @@ class ReportAgent:
         text = getattr(findings, "text", "")
         interpretation = qualitative(text) if isinstance(text, str) else ""
         tools = {item["tool"] for items in evidence.values() for item in items}
+        numerical = {*TREE_MODELS, "rolling_allocation", "test_cointegration"}
+        if tools.intersection(numerical):
+            # These reports already carry deterministic comparisons for every
+            # direction and scenario. Free prose can contradict the scores.
+            interpretation = ""
         if tools.intersection({"train_predictor", "transaction_cost_test"}):
             # Directions and rankings are computed from the checked tables.
             # A prose comparison can reverse them even without quoting digits.

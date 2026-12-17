@@ -138,13 +138,21 @@ def _load(params: Preparation, call: Experiment) -> pd.DataFrame:
     return quotes
 
 
-def select(params: Selection, call: Experiment, warmup: int = 1) -> Sample:
+def select(
+    params: Selection,
+    call: Experiment,
+    warmup: int = 1,
+    *,
+    include_fundamentals: bool = False,
+) -> Sample:
     """Resolve an authorized snapshot or create an explicit standalone slice.
 
     Args:
         params: Requested scope, optionally narrowing a saved universe or interval.
         call: Scoped storage and current task evidence.
         warmup: Pre-start sessions to fetch for a fresh database read.
+        include_fundamentals: Attach observed valuations to fresh reads only.
+            Existing snapshots are never supplemented by a database lookup.
 
     Returns:
         A sample honoring the original evaluation boundary. History never scores.
@@ -155,6 +163,7 @@ def select(params: Selection, call: Experiment, warmup: int = 1) -> Sample:
             start=params.start,
             end=params.end,
             warmup=warmup,
+            include_fundamentals=include_fundamentals,
         )
         prices = _load(preparation, call)
     else:

@@ -5,8 +5,69 @@ from __future__ import annotations
 import math
 import re
 
+from .market_plans import ALLOCATIONS, MARKET_METHODS, TREE_MODELS
+
 
 LABELS = {
+    "mean_variance": "均值方差效用",
+    "decision_tree": "决策树",
+    "random_forest": "随机森林",
+    "gbdt": "GBDT",
+    "logistic": "逻辑回归",
+    "full": "完整模型",
+    "without_trend": "去掉趋势",
+    "without_volatility": "去掉波动率",
+    "without_volume": "去掉成交量",
+    "raw": "留出校准段，未校准",
+    "calibrated": "留出校准段，已校准",
+    "brier": "Brier 分数",
+    "baseline_brier": "训练期上涨频率基准 Brier",
+    "delta_brier": "相对完整模型 Brier 差",
+    "worse_folds": "误差增大的折数",
+    "ece": "分箱校准误差",
+    "price_adf_p": "对数价格 ADF p 值",
+    "price_kpss_p": "对数价格 KPSS p 值",
+    "return_adf_p": "对数收益 ADF p 值",
+    "return_kpss_p": "对数收益 KPSS p 值",
+    "ljung_box_p": "收益 Ljung–Box p 值",
+    "arch_lm_p": "收益 ARCH LM p 值",
+    "dependent": "因变量",
+    "regressor": "解释变量",
+    "eg_stat": "Engle–Granger 统计量",
+    "eg_p": "协整检验 p 值",
+    "hedge_beta": "对数价格回归斜率",
+    "hedge_intercept": "对数价格回归截距",
+    "train_correlation": "训练期对数价格相关系数",
+    "train_spread_sd": "训练期价差标准差",
+    "oos_mean_z": "样本外价差平均标准分",
+    "oos_outside_2sd": "样本外价差超出两倍标准差的比例",
+    "ecm_adjustment": "滞后价差系数",
+    "ecm_intercept": "误差修正截距",
+    "ecm_lag_y": "因变量滞后收益系数",
+    "ecm_lag_x": "解释变量滞后收益系数",
+    "ecm": "误差修正",
+    "ar": "自回归",
+    "zero": "零收益基准",
+    "rmse": "均方根误差",
+    "mae": "平均绝对误差",
+    "oos_r2": "相对零收益的样本外 R²",
+    "lags": "滞后阶数",
+    "window": "估计窗口（日）",
+    "confidence": "VaR 置信水平",
+    "refits": "参数重估次数",
+    "historical": "滚动历史方差",
+    "ewma": "EWMA",
+    "garch": "GARCH",
+    "qlike": "QLIKE",
+    "breaches": "超损次数",
+    "breach_rate": "超损率",
+    "kupiec_p": "Kupiec p 值",
+    "expected_return": "年化算术均值",
+    "n_points": "前沿点数",
+    "n_rebalances": "调仓次数（含建仓）",
+    "min_variance_return": "最小方差组合年化均值",
+    "maximum_return": "可达最高年化均值",
+    "maximum_return_ann_vol": "最高均值组合年化波动率",
     "total_return": "累计收益",
     "min_variance": "最小方差",
     "equal_weight": "等权",
@@ -14,6 +75,14 @@ LABELS = {
     "ann_vol": "年化波动率",
     "max_drawdown": "最大回撤",
     "sharpe": "夏普比率",
+    "is_sharpe": "样本内夏普",
+    "oos_sharpe": "样本外夏普",
+    "sharpe_decay": "夏普变化（样本外减样本内）",
+    "valid_oos_variants": "样本外夏普有定义的组数",
+    "positive_oos_variants": "样本外夏普为正的组数",
+    "best_is_variant": "样本内夏普最高的参数",
+    "best_is_sharpe": "入选参数的样本内夏普",
+    "best_is_oos_sharpe": "入选参数的样本外夏普",
     "calmar": "卡玛比率",
     "benchmark_return": "基准收益",
     "excess_return": "相对基准收益差",
@@ -39,6 +108,32 @@ LABELS = {
     "p_value": "双侧 p 值",
     "n_obs": "观测数",
     "n_events": "纳入事件",
+    "n_eligible": "合格事件",
+    "n_controls": "匹配对照记录",
+    "n_partial": "未配满的事件",
+    "n_matched": "匹配成功事件",
+    "match_rate": "匹配率",
+    "max_abs_smd_before": "匹配前最大绝对 SMD",
+    "max_abs_smd_after": "匹配后最大绝对 SMD",
+    "n_candidate_controls": "候选对照记录",
+    "n_without_controls": "无候选对照的事件",
+    "cluster_se": "按处理股聚类的标准误",
+    "pretrend_days": "前趋势检验天数",
+    "pretrend_wald": "前趋势联合 Wald 统计量",
+    "missing_rows": "缺失记录数",
+    "unavailable_days": "基准无可用成分日数",
+    "suspended_rows": "停牌记录数",
+    "unpriced_rows": "可交易但无收益的记录数",
+    "extreme_returns": "极端收益记录数",
+    "as_of": "查询截止日（不含）",
+    "n_fields": "查询字段数",
+    "stale_values": "陈旧观测数",
+    "missing_values": "无历史观测的字段总数",
+    "event_day_ar": "当日平均异常收益",
+    "n_limit_up": "收盘涨停次数",
+    "n_limit_down": "收盘跌停次数",
+    "n_one_price": "一字板次数",
+    "n_unavailable": "无法推算限价的记录",
     "n_candidates": "候选事件",
     "mean_car": "平均累计异常收益",
     "median_car": "累计异常收益中位数",
@@ -58,6 +153,14 @@ LABELS = {
     "auc": "AUC",
     "f1": "F1",
     "n_folds": "时间折数",
+    "n_auc_folds": "AUC 有定义的折数",
+    "fold_mean_auc": "逐折平均 AUC",
+    "fold_std_auc": "逐折 AUC 标准差",
+    "fold_mean_f1": "逐折平均 F1",
+    "fold_std_f1": "逐折 F1 标准差",
+    "fold_mean_accuracy": "逐折平均准确率",
+    "fold_mean_baseline_accuracy": "逐折平均基准准确率",
+    "fold_mean_baseline_f1": "逐折平均基准 F1",
     "n_samples": "有效样本",
     "latest_proba_up": "最新上涨概率估计",
     "annual_volatility": "年化波动率",
@@ -94,18 +197,21 @@ LABELS = {
     "largest_risk_share": "最大风险贡献占比",
 }
 RATES = (
+    "breach_rate", "oos_outside_2sd", "confidence", "weight", "risk_share",
     "_return", "_drawdown", "ann_vol", "_volatility", "cost_total", "accuracy",
     "cagr", "latest_proba_up", "var_95", "spread", "_car", "_risk_share",
     "_weight", "_risk_contribution", "permutation_share",
+    "event_day_ar", "match_rate", "cluster_se",
 )
 
 
-def _measure(key: str, value: object) -> str:
+def _measure(key: str, value: object, tool: str = "") -> str:
     """Format a stored metric without rounding a small nonzero value to zero.
 
     Args:
         key: Metric name, including any strategy or factor prefix.
         value: Scalar metric in the tool's original units.
+        tool: Distinguishes daily matched DID from generic outcomes.
 
     Returns:
         A Markdown cell with decimal or percentage units.
@@ -115,7 +221,7 @@ def _measure(key: str, value: object) -> str:
     if isinstance(value, float):
         if key == "spread" or re.search(r"group_\d+$", key):
             return f"{value:.4%}" if not value or abs(value) >= 1e-6 else f"{value * 100:.3g}%"
-        if key.endswith(RATES):
+        if key.endswith(RATES) or (tool == "estimate_matched_did" and key == "did"):
             return f"{value:.2%}" if not value or abs(value) >= 0.001 else f"{value * 100:.3g}%"
         return f"{value:.4f}" if not value or abs(value) >= 0.0001 else f"{value:.4g}"
     return str(value).replace("|", "｜").replace("\n", " ")
@@ -132,6 +238,16 @@ def _label(key: str) -> str:
     """
     if key in LABELS:
         return LABELS[key]
+    if match := re.fullmatch(r"(\d{6}\.(?:SH|SZ))_(.+)", key):
+        suffix = {"weight": "权重", "risk_share": "风险份额"}.get(match[2], _label(match[2]))
+        return f"{match[1]} · {suffix}"
+    for prefix in (
+        "decision_tree", "random_forest", "gbdt", "logistic", "without_trend", "without_volume",
+        "without_volatility", "full", "calibrated", "raw", "historical", "ewma", "garch", "ar",
+        "ecm", "zero", "mean_variance", "min_variance", "equal_weight",
+    ):
+        if key.startswith(prefix + "_") and (suffix := key[len(prefix) + 1:]) in LABELS:
+            return f"{LABELS[prefix]} · {LABELS[suffix]}"
     if key == "Buy_and_hold":
         return "买入持有"
     if match := re.fullmatch(r"MA_(\d+)_(\d+)", key):
@@ -166,12 +282,14 @@ def metric_text(item: dict, key: str) -> str:
     if item["tool"] == "execute_python":
         return f"{key} {value}"
 
-    labels = [item.get("industry")]
+    labels = [item.get("industry"), item.get("parameters", {}).get("event_label")]
     if strategy := item.get("strategy_label"):
         labels.append(_label(strategy))
-    if horizon := item.get("parameters", {}).get("horizon"):
+    if item["tool"] in MARKET_METHODS:
+        labels.append(method_label(item["tool"], item.get("parameters", {})))
+    elif horizon := item.get("parameters", {}).get("horizon"):
         labels.append(f"{horizon} 日")
-    labels.append(f"{_label(key)} {_measure(key, value)}")
+    labels.append(f"{_label(key)} {_measure(key, value, item['tool'])}")
     return " · ".join(label for label in labels if label)
 
 
@@ -262,7 +380,7 @@ def _prediction_table(items: list[dict]) -> list[str]:
     boundaries = []
     comparisons = []
     keys = (
-        "n_folds", "n_samples", "auc", "f1", "baseline_f1",
+        "n_folds", "n_samples", "auc", "fold_mean_auc", "f1", "baseline_f1",
         "accuracy", "baseline_accuracy", "latest_proba_up",
     )
     for item in items:
@@ -291,7 +409,10 @@ def _prediction_table(items: list[dict]) -> list[str]:
             )
         rows.append([label, *_cells(item["metrics"], keys)])
 
-    headers = ["期限", "折数", "样本数", "AUC", "F1", "基准 F1", "准确率", "基准准确率", "最新上涨概率"]
+    headers = [
+        "期限", "折数", "样本数", "合并 AUC", "折均 AUC", "F1", "基准 F1",
+        "准确率", "基准准确率", "最新上涨概率",
+    ]
     lines = [
         "### 量价逻辑回归 · 样本外预测",
         "",
@@ -498,6 +619,182 @@ def _cost_table(items: list[dict]) -> list[str]:
     ]
 
 
+def method_label(tool: str, params: dict) -> str:
+    """Distinguish studies sharing the same tool, headline metric or chart.
+
+    Args:
+        tool: Name of a registered modeling method.
+        params: Validated inputs from the published call.
+
+    Returns:
+        Plain Chinese method label with its discriminating parameters.
+    """
+    if tool in TREE_MODELS:
+        name = _label(params.get("model", ""))
+        suffix = {
+            "compare_tree_models": "方向预测",
+            "tree_feature_ablation": f"{name}特征消融",
+            "tree_probability_calibration": f"{name}概率校准",
+        }[tool]
+        return f"{params['horizon']} 日 · {suffix}"
+    if tool == "rolling_allocation":
+        return f"每 {params['rebalance_days']} 日调仓 · 成本 {params['cost_bps']:g} bp"
+    if tool == "optimize_mean_variance":
+        labels = []
+        if (risk := params.get("risk_aversion")) is not None:
+            labels.append(f"均值方差效用 · 风险厌恶系数 {risk:g}")
+        else:
+            labels.append("最小方差")
+        if (floor := params.get("target_return")) is not None:
+            labels.append(f"年化均值下限 {floor:.2%}")
+        return " · ".join(labels)
+    if tool == "test_cointegration":
+        return f"协整 · 因变量 {params['dependent']}"
+    if tool == "forecast_ar":
+        return f"滚动 AR({params['lags']}) 与零收益基准"
+    return {
+        "diagnose_time_series": "平稳性、自相关与条件异方差",
+        "forecast_volatility": "方差预测与 VaR 覆盖",
+        "efficient_frontier": "约束有效前沿",
+    }[tool]
+
+
+def comparison_note(tool: str, metrics: dict) -> str:
+    """Compare matched scenarios from the numeric evidence without rounding first.
+
+    Args:
+        tool: Registered model or allocation method.
+        metrics: Checked measurements for a single invocation.
+
+    Returns:
+        A directionally explicit observation for both review and publication.
+    """
+    if tool == "tree_probability_calibration":
+        raw_gap = metrics["calibrated_brier"] - metrics["raw_brier"]
+        ece_gap = metrics["calibrated_ece"] - metrics["raw_ece"]
+        full_gap = metrics["calibrated_brier"] - metrics["full_brier"]
+        return (
+            f"相对同一基础模型的原始概率，校准使 Brier 变化 {raw_gap:+.5f}，"
+            f"分箱误差变化 {ece_gap:+.5f}。相对全量训练，校准后的 Brier 差为 {full_gap:+.5f}。"
+            "负值表示误差减小。"
+        )
+    if tool == "tree_feature_ablation":
+        names = ("without_trend", "without_volatility", "without_volume")
+        differences = [
+            f"{_label(name)} {metrics[name + '_delta_brier']:+.5f}"
+            f"（{int(metrics[name + '_worse_folds'])} 折变差）" for name in names
+        ]
+        return f"共 {metrics['n_folds']} 折。删除各组后的 Brier 变化为" + "、".join(differences) + "。"
+    if tool == "compare_tree_models":
+        names = [key.removesuffix("_brier") for key in metrics if key.endswith("_brier")]
+        count = f"比较 {len(names) - 1} 个分类器及一个训练期上涨频率基准。"
+        better = [
+            _label(name) for name in names
+            if metrics[name + "_brier"] < metrics["baseline_brier"]
+        ]
+        if better:
+            return f"{count}样本外 Brier 低于基准的模型有{'、'.join(better)}。"
+        return f"{count}所有参评分类器的样本外 Brier 均未低于基准。"
+    if tool == "test_cointegration":
+        inference = "不能拒绝" if metrics["eg_p"] >= 0.05 else "拒绝"
+        return (
+            f"在 5% 水平{inference}无协整假设。"
+            "误差修正项仅报告系数，未检验其显著性。"
+        )
+    if tool == "rolling_allocation":
+        gaps = []
+        for base in ("equal_weight", "min_variance"):
+            change = metrics["mean_variance_total_return"] - metrics[base + "_total_return"]
+            risk = metrics["mean_variance_ann_vol"] - metrics[base + "_ann_vol"]
+            gaps.append(
+                f"均值方差效用组合减去{_label(base)}组合，净累计收益差为 {change * 100:+.2f} 个百分点，"
+                f"年化波动率差为 {risk * 100:+.3f} 个百分点。"
+            )
+        return "".join(gaps)
+    return ""
+
+
+def _model_tables(item: dict) -> list[str]:
+    """Group like-for-like modeling estimates with the verified sample boundaries.
+
+    Args:
+        item: A published result with validated method parameters and metrics.
+
+    Returns:
+        Markdown lines retaining scenario labels and measured values.
+    """
+    tool, source, metrics = item["tool"], item["provenance"], item["metrics"]
+    params = source["parameters"]
+    label = f"{item['industry']} · " if item["industry"] else ""
+    lines = [f"### {label}{method_label(tool, params)}", ""]
+    if note := comparison_note(tool, metrics):
+        lines.extend([note, ""])
+    if tool == "diagnose_time_series":
+        lines.extend([
+            f"诊断截至 {source['train_end']}。Ljung–Box 和 ARCH LM 滞后 {params['lags']} 阶，"
+            "ADF 用 AIC 选阶，KPSS 自动选择带宽。", "",
+        ])
+    elif "oos_start" in source:
+        lines.extend([f"样本外区间为 {source['oos_start']} 至 {source['oos_end']}。", ""])
+
+    if tool in TREE_MODELS:
+        count = metrics["n_samples"]
+        lines.extend([
+            f"共 {metrics['n_folds']} 折，每种模型评分 {count} 条。"
+            f"训练期多数类准确率 {metrics['baseline_accuracy']:.2%}，"
+            f"训练期上涨频率基准的 Brier 为 {metrics['baseline_brier']:.5f}。", "",
+        ])
+        fields = ["auc", "fold_mean_auc", "accuracy", "brier"]
+        if tool == "tree_feature_ablation":
+            fields.extend(["delta_brier", "worse_folds"])
+            lines.extend(["Brier 越低越好。差值为消融减完整模型，正值表示删除该组后误差增大。", ""])
+        elif tool == "tree_probability_calibration":
+            fields.append("ece")
+            lines.extend([
+                f"每折保留最后 {params['calibration_size']} 个已到期样本用于校准。"
+                "完整模型使用全部训练样本。Brier 和分箱校准误差越低越好。", "",
+            ])
+        names = [
+            key.removesuffix("_auc") for key in metrics
+            if key.endswith("_auc") and not key.endswith("_mean_auc")
+        ]
+        rows = [
+            [_label(name), *_cells(metrics, tuple(fields), name + "_")] for name in names
+        ]
+        lines.extend(_table(["模型", *map(_label, fields)], rows))
+        return lines
+
+    if tool in ALLOCATIONS:
+        bounds = f"优化目标权重范围为 {params['min_weight']:.1%} 至 {params['max_weight']:.1%}。"
+        for group in params["group_caps"]:
+            bounds += f"{'、'.join(group['symbols'])} 合计不超过 {group['cap']:.1%}。"
+        lines.extend([bounds, ""])
+    if tool == "rolling_allocation":
+        lines.extend([
+            f"回看 {params['lookback']} 日，风险厌恶系数 {params['risk_aversion']:g}。"
+            f"样本外 {metrics['oos_days']} 个交易日，共调仓 {metrics['n_rebalances']} 次（含建仓）。"
+            "收益及回撤均已扣费。", "",
+        ])
+        variants = ["mean_variance", "min_variance", "equal_weight"]
+        keys = ("total_return", "ann_vol", "max_drawdown", "sharpe", "turnover_total", "cost_total")
+        rows = [[_label(name), *_cells(metrics, keys, name + "_")] for name in variants]
+        lines.extend(_table(["组合", *map(_label, keys)], rows))
+        return lines
+    if tool == "forecast_volatility":
+        lines.extend([
+            f"滚动窗口 {params['window']} 日，GARCH 每 {params['refit_every']} 日重估，"
+            f"共 {metrics['refits']} 次。EWMA 衰减系数 {params['decay']:g}。"
+            f"在 {metrics['oos_days']} 个共同预测日核对 {params['confidence']:.1%} VaR。", "",
+        ])
+        keys = ("qlike", "breaches", "breach_rate", "kupiec_p")
+        rows = [[_label(name), *_cells(metrics, keys, name + "_")] for name in ("historical", "ewma", "garch")]
+        lines.extend(_table(["模型", *map(_label, keys)], rows))
+        return lines
+    rows = [[_label(key), _measure(key, value, tool)] for key, value in metrics.items()]
+    lines.extend(_table(["指标", "结果"], rows))
+    return lines
+
+
 def _result_lines(item: dict) -> list[str]:
     """Render a single study, preserving full precision for custom analysis.
 
@@ -510,6 +807,19 @@ def _result_lines(item: dict) -> list[str]:
     tool = item["tool"]
     metrics = item["metrics"]
     source = item["provenance"]
+    if tool in MARKET_METHODS:
+        return _model_tables(item)
+    if tool == "summarize_event_windows":
+        rows = []
+        for first, last in source["parameters"]["windows"]:
+            window = f"[{first},{last}]"
+            rows.append([window, *_cells(metrics, ("mean_car", "cluster_se"), f"{window}_")])
+        return [
+            f"### {item['summary']}", "",
+            *_table(["相对交易日", "平均累计异常收益", "按处理股聚类的标准误"], rows),
+        ]
+    if tool == "detect_events":
+        return [f"### {item['summary']}", ""]
     if tool in {"analyze_factor", "compare_factors"}:
         return _factor_tables(item)
     if tool in {"risk_attribution", "evaluate_allocation"}:
@@ -535,7 +845,7 @@ def _result_lines(item: dict) -> list[str]:
             if tool == "execute_python":
                 rows.append([key, str(value)])
             else:
-                rows.append([_label(key), _measure(key, value)])
+                rows.append([_label(key), _measure(key, value, tool)])
         lines.extend(_table(["指标", "结果"], rows))
     return lines
 

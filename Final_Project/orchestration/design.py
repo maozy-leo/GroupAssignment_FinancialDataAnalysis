@@ -17,10 +17,13 @@ from research_tools.contracts import StrictModel, Variant
 from research_tools.strategies import Multiplier, Strategy
 from research_tools.universe import Industry
 
+from .event_plans import EventPlan, event_options
+from .market_plans import ROLLING_QUESTION, SERIES_QUESTION, TREE_MODELS, market_steps, tree_name
 from .model import Model
 
 
 DATE = r"\d{4}-\d{2}-\d{2}"
+ASOF_QUERY = re.compile(r"时点查询|时点取数|严格早于|as[_ -]?of|最近有效观测", re.I)
 FACTOR_GROUPS = (
     "因子预测中的 N 组收益默认指每个因子按当日横截面排名分 N 组，分别计算各组未来平均收益，"
     "与 IC、Rank IC、各期限和图表同属一个因子实验。除非明确要求，不构建因子组合或净值。"
@@ -37,7 +40,7 @@ Objective = Literal[
     "prepare", "coverage", "market", "performance", "backtest", "comparison",
     "robustness", "sensitivity", "costs", "stress", "factor", "factors",
     "portfolio", "allocation", "risk", "attribution", "prediction", "event",
-    "did", "custom", "study",
+    "did", "custom", "study", "limits", "benchmark", "quality", "asof",
 ]
 
 
@@ -61,6 +64,8 @@ class Scope(StrictModel):
     factor: Literal["low_volatility", "momentum"] = "low_volatility"
     direction: Literal["enter", "exit"] = "enter"
     window: int = Field(default=20, ge=0, le=60)
+    event_windows: list[Annotated[int, Field(ge=0, le=60)]] = Field(default_factory=list, max_length=9)
+    events: EventPlan | None = None
     commission: float = Field(default=0.0003, ge=0, le=0.05)
     slippage: float = Field(default=0.0002, ge=0, le=0.05)
     sell_tax: float = Field(default=0.001, ge=0, le=0.05)
@@ -88,6 +93,8 @@ class Scope(StrictModel):
             raise ValueError("分行业抽样和指定证券不可混用，行业不可重复")
         if len(set(self.horizons)) != len(self.horizons):
             raise ValueError("预测期限不得重复")
+        if self.event_windows and max(self.event_windows) != self.window:
+            raise ValueError("事件窗口应覆盖所有要求的期限")
         if len(set(self.cost_multipliers)) != len(self.cost_multipliers):
             raise ValueError("成本倍数不得重复")
         if self.oos_start:
@@ -110,7 +117,7 @@ class Experiment(StrictModel):
     id: str = Field(pattern=r"^[a-z][a-z0-9_]{0,31}$")
     goal: str = Field(min_length=1, max_length=500)
     validation: str = Field(min_length=1, max_length=300)
-    source: Literal["prices", "coverage", "st_events"] = "prices"
+    source: Literal["prices", "coverage", "st_events", "market_events"] = "prices"
     parents: list[str] = Field(default_factory=list, max_length=15)
     custom_predictor: str | None = Field(default=None, min_length=1, max_length=80)
 
@@ -188,6 +195,8 @@ class Design(StrictModel):
             raise ValueError("请提供股票池，例如 600519.SH、000858.SZ")
         for task in self.tasks:
             tools = {step.tool for step in task.route or []}
+            if task.objective == "event" and (self.scope.universe or self.scope.industries):
+                raise ValueError("全市场事件研究不能混用指定证券或行业抽样，请单独提出全市场研究。")
             if task.route is not None and task.objective != ("study" if tools else "custom"):
                 raise ValueError("工具选择与任务授权不一致")
             if task.custom_predictor and task.objective != "custom":
@@ -196,7 +205,7 @@ class Design(StrictModel):
                 raise ValueError("不能访问研究范围外的行业")
             if any(by_id[parent].industry != task.industry for parent in task.parents):
                 raise ValueError("各行业的任务不能读写其他行业的行情")
-            if (task.objective == "prediction" or "train_predictor" in tools) and any(
+            if (task.objective == "prediction" or tools & {"train_predictor", *TREE_MODELS}) and any(
                 day > 30 for day in self.scope.horizons
             ):
                 raise ValueError("机器学习预测期须在 1 至 30 个交易日内")
@@ -231,7 +240,11 @@ GOALS = {
     "risk": "度量样本风险",
     "attribution": "分解组合风险贡献",
     "prediction": "训练预测模型并核验样本外表现",
-    "event": "比较 ST 事件与同业收益",
+    "event": "研究全市场事件与对照组的相对表现",
+    "limits": "核对涨跌停价与触板记录",
+    "benchmark": "计算股票池日频基准",
+    "quality": "检查逐股行情覆盖、停牌和极端收益",
+    "asof": "核对截止日前的最近有效观测",
     "did": "估计干预前后的双重差分",
 }
 
@@ -287,6 +300,17 @@ def _objectives(text: str, previous: list[Objective]) -> list[Objective]:
     Returns:
         Ordered primary and optional ancillary objectives.
     """
+    if re.search("数据质量|行情质量|缺失检查", text):
+        return ["quality"]
+    if ASOF_QUERY.search(text):
+        return ["asof"]
+    if "基准" in text and re.search("构建|编制|市值加权|等权基准", text) and not re.search("策略|回测", text):
+        return ["benchmark"]
+    if re.search("涨停价|跌停价|一字板", text):
+        return ["limits"]
+    event_followup = "event" in previous and re.search("匹配|安慰剂|DID|双重差分|事件窗口", text, re.I)
+    if event_options(text) or event_followup:
+        return ["event"]
     if re.search("DID|双重差分", text, re.I):
         return ["did"]
     if "逻辑回归" in text and "预测" in text and "量价" in text:
@@ -295,8 +319,6 @@ def _objectives(text: str, previous: list[Objective]) -> list[Objective]:
         return ["allocation"]
     if any(word in text for word in ("自定义", "定制", "编写代码", "连续", "中性化", "RSI", "MACD", "回归")):
         return ["custom"]
-    if "戴帽" in text or "摘帽" in text:
-        return ["event"]
     if "数据覆盖" in text or "数据库" in text:
         return ["coverage"]
     goals: list[Objective] = []
@@ -337,6 +359,10 @@ def _date_range_options(text: str, cutoff: str) -> dict[str, str]:
         Explicit date fields to merge into the conversation's research scope.
     """
     options: dict[str, str] = {}
+    dates = re.findall(DATE, text)
+    if ASOF_QUERY.search(text) and len(dates) == 1:
+        # The only date in a point-in-time question is the exclusive cutoff.
+        return {"end": dates[0]}
     # A revised split can be the only date in the question. It must never
     # replace the start of the period from which the training sample is built.
     split = r"样本外(?:的)?(?:起始日期|起始日|开始日期|开始日|起点|起始|开始|切分点|日期|从)"
@@ -405,17 +431,19 @@ def _study_options(text: str) -> dict:
     if costs:
         options["cost_multipliers"] = [float(item) for item in re.findall(number, costs[1])]
     lookback = r"(?:回看|回溯)(?:窗口|周期|期|天数)?|(?:因子|动量|低波动)(?:计算)?(?:窗口|周期)"
-    if history := re.search(rf"(?:{lookback}){ASSIGNMENT}(\d+)", text):
-        options["lookback"] = int(history[1])
-    elif history := re.search(r"(\d+)\s*日(?:动量|低波动)", text):
-        options["lookback"] = int(history[1])
+    # Forecast estimation windows are separate from the shorter signal lookback.
+    if not SERIES_QUESTION.search(text):
+        history = re.search(rf"(?:{lookback}){ASSIGNMENT}(\d+)", text)
+        history = history or re.search(r"(\d+)\s*日(?:动量|低波动)", text)
+        if history:
+            options["lookback"] = int(history[1])
 
     unit = r"\s*个?(?:交易)?[日天]"
     periods = rf"(\d+(?:(?:{unit})?{separator}\d+)*){unit}"
     horizons = re.search(rf"(?:未来|预测(?:期限|期|窗口|周期)?|前瞻期){ASSIGNMENT}{periods}", text)
     if not horizons and ("预测" in text or "因子" in text):
         horizons = re.search(periods + r"后", text)
-    if not horizons and "预测" in text and "lookback" not in options:
+    if not horizons and "预测" in text and "lookback" not in options and not SERIES_QUESTION.search(text):
         horizons = re.search(periods, text)
     if horizons:
         days = [int(item) for item in re.findall(r"\d+", horizons[1])]
@@ -423,9 +451,15 @@ def _study_options(text: str) -> dict:
         options["horizons"] = days
         if days[0] <= 30:
             options["horizon"] = days[0]
-    if "戴帽" in text or "摘帽" in text:
-        if window := re.search(r"(\d+)\s*个?(?:交易)?[日天]", text):
-            options["window"] = int(window[1])
+    if event_options(text) or "事件窗口" in text:
+        # A suspension length or a sample period is not a post-event horizon.
+        event_text = re.sub(DATE, "", text)
+        window = re.search(rf"(?:事件窗口|后){ASSIGNMENT}{periods}", event_text)
+        if not window:
+            window = re.search(periods, re.sub(rf"停牌\s*\d+{unit}", "", event_text))
+        if window:
+            days = list(dict.fromkeys(int(item) for item in re.findall(r"\d+", window[1])))
+            options.update(window=max(days), event_windows=days if len(days) > 1 else [])
     if "因子" in text and (groups := re.search(r"(\d+|[二三四五六七八九十])\s*组", text)):
         token = groups[1]
         options["groups"] = int(token) if token.isdigit() else "一二三四五六七八九十".index(token) + 1
@@ -451,12 +485,13 @@ def _local_scope(text: str, previous: dict, cutoff: str) -> Scope:
     settings = dict(previous)
     settings.update(_date_range_options(text, cutoff))
     symbols = _symbols(text)
+    groups = [name for name in SECTORS if name in text] if "行业" in text else []
     if symbols:
         if re.search("加入|增加|加上", text):
             symbols = list(dict.fromkeys(settings.get("universe", []) + symbols))
         settings["universe"] = symbols
         settings["industries"] = []
-    elif "行业" in text and (groups := [name for name in SECTORS if name in text]):
+    elif groups:
         settings.update(industries=groups, universe=[])
         if size := re.search(r"前\s*(\d+)\s*[只名家]", text):
             settings["sample_size"] = int(size[1])
@@ -487,7 +522,13 @@ def _local_scope(text: str, previous: dict, cutoff: str) -> Scope:
     for label, period in (("日", "daily"), ("周", "weekly"), ("月", "monthly")):
         if f"每{label}" in text or f"{label}频" in text:
             settings["rebalance"] = period
+    if not previous and ROLLING_QUESTION.search(text):
+        settings["lookback"] = 252
     settings.update(_study_options(text))
+    if event_options(text) and not (symbols or groups) and "全市场" in text:
+        settings.update(universe=[], industries=[])
+    has_pool = settings.get("universe") or settings.get("industries")
+    settings["events"] = None if has_pool else event_options(text, previous.get("events"))
     return Scope.model_validate(settings)
 
 
@@ -504,7 +545,15 @@ def _bind_scope(question: str, scope: Scope, updates: dict) -> Scope:
     """
     # Strategy is the legacy default for moving average vs momentum only.
     # The online tool route explicitly declares its method on every task.
-    protected = {"universe", "industries", "strategy", *_study_options(question)}
+    protected = {"universe", "industries", "strategy", "events", "event_windows", *_study_options(question)}
+    if scope.event_windows:
+        protected.add("window")
+    if not scope.events and SERIES_QUESTION.search(question):
+        protected.update({"window", "lookback"})
+    if ROLLING_QUESTION.search(question):
+        # A trading-session interval and a per-notional fee belong to each
+        # rolling scenario, independently of the legacy signal calendar.
+        protected.update({"rebalance", "window", "cost_multipliers"})
     if re.search(HOLD_OTHER_SETTINGS, question):
         return scope
     if scope.industries:
@@ -657,7 +706,7 @@ def _replace_predictor(question: str, tasks: list[dict]) -> list[dict] | None:
     targets = [
         i for i, task in enumerate(tasks)
         if task["objective"] == "prediction" or task.get("custom_predictor")
-        or any(step["tool"] == "train_predictor" for step in task.get("route") or [])
+        or any(step["tool"] in {"train_predictor", *TREE_MODELS} for step in task.get("route") or [])
     ]
     if not targets:
         return None
@@ -666,13 +715,14 @@ def _replace_predictor(question: str, tasks: list[dict]) -> list[dict] | None:
 
     name = replacement[1].strip()
     is_builtin = bool(re.fullmatch(r"(?:量价)?逻辑回归|logistic\s*regression", name, re.I))
+    tree = tree_name(name)
     index = targets[0]
     revised = tasks.copy()
     revised[index] = {
         **tasks[index],
-        "objective": "prediction" if is_builtin else "custom",
-        "route": None,
-        "custom_predictor": None if is_builtin else name,
+        "objective": "study" if tree else "prediction" if is_builtin else "custom",
+        "route": [{"tool": "compare_tree_models", "inputs": {"models": [tree]}}] if tree else None,
+        "custom_predictor": None if is_builtin or tree else name,
         "goal": f"用{name}进行量价涨跌预测，按指定期限进行扩张窗口样本外验证",
     }
     return revised
@@ -693,7 +743,7 @@ def _parameter_revision(question: str, previous: dict, scope: Scope) -> Design |
         return None
     before = previous["scope"]
     changed = {key for key, value in scope.model_dump().items() if before.get(key) != value}
-    if changed.intersection({"universe", "industries", "treated_symbols", "strategy"}):
+    if changed.intersection({"universe", "industries", "treated_symbols", "strategy", "events"}):
         return None
     if revised := _replace_predictor(question, previous["tasks"]):
         return Design.model_validate({"scope": scope, "tasks": revised})
@@ -766,8 +816,17 @@ class PlannerAgent:
             "允许预热时，实验明确使用评分期前的可用行情，不能在窗口计算前截断。"
             "Data 已依据 scope 完成选股、冻结和质量检查，分行业时只针对单个已冻结行业撰写目标与验证，"
             "系统自动复制到所有行业。历史证据按行业分列，禁止按行业重复建任务。"
-            "量价预测仅逻辑回归内置，其他模型须填 custom_predictor 模型名。"
-            "source 默认 prices。仅全市场 ST 摘戴帽可用 st_events，全库覆盖查询用 coverage。"
+            "量价方向预测内置逻辑回归、决策树、随机森林、GBDT，可按共同时间折对比、消融或校准。"
+            "这些分类器、时间序列预测和组合配置均不填 custom_predictor。"
+            "仅未注册的分类器须填 custom_predictor 模型名。"
+            "收益率自回归与波动率预测的训练窗口只写在 goal 中，scope.window 专用于事件研究。"
+            "滚动资产配置的回看期用 lookback。样本外起始日统一写入 oos_start。"
+            "滚动配置的每组调仓间隔（交易日数）、买卖费率（基点）必须写进 goal，"
+            "不得填入 scope_updates 的 rebalance、commission 或 cost_multipliers。"
+            "source 默认 prices，全库覆盖查询用 coverage。全市场戴帽、摘帽、复牌、涨跌停、"
+            "极端上涨或下跌用 market_events，全部事件类别放在一个实验。"
+            "默认 ST 用逐日行业对照，明确匹配时用条件 Logit，其余事件用最近邻。"
+            "该事件实验自动完成检测、特征、匹配、窗口对比及指定的 DID，无需单独建任务。"
             "首轮 scope_updates 须补足完整 question 明确给出而 scope 未识别的参数，"
             "包括条件触发的后续阶段，费用用小数。仅明确指定独立切分日才填 oos_start。"
             "不得自选证券、修改用户的样本或虚构数据。后续轮 scope 已冻结，请留空 scope_updates。"
@@ -835,9 +894,9 @@ class PlannerAgent:
                 if "frozen_prices" not in parents:
                     parents.insert(0, "frozen_prices")
                 objective = "custom" if item.custom_predictor else "study"
-            elif item.source == "st_events":
-                if scope.universe or scope.industries or not re.search(r"摘帽|戴帽|\bST\b", question, re.I):
-                    raise ValueError("本次研究未授权全市场 ST 事件扫描")
+            elif item.source in {"st_events", "market_events"}:
+                if not scope.events:
+                    raise ValueError("本次研究未指定全市场事件类型")
                 objective = "event"
             else:
                 objective = "coverage"
@@ -866,10 +925,26 @@ class PlannerAgent:
         scope = _local_scope(question, previous.get("scope", {}), cutoff)
         if revision := _parameter_revision(question, previous, scope):
             return revision
+        steps = market_steps(question, scope.universe)
+        if steps:
+            task = Task(
+                id="analysis",
+                objective="study",
+                goal=question,
+                parents=["data"],
+                route=[Step(tool=tool, inputs=inputs) for tool, inputs in steps],
+            )
+            data = Task(id="data", goal=GOALS["prepare"], objective="prepare")
+            return _expand_industries(Design(scope=scope, tasks=[data, task]))
         previous_goals = list(dict.fromkeys(
             task["objective"] for task in previous.get("tasks", []) if task["objective"] != "prepare"
         ))
         goals = _objectives(question, previous_goals)
+        if (scope.universe or scope.industries) and re.search(
+            r"(?:涨停|跌停).{0,6}(?:次数|几次|记录|日期|天数)|(?:几次|多少次).{0,4}(?:涨停|跌停)",
+            question,
+        ):
+            goals = ["limits"]
         if len(scope.universe) > 1 or scope.industries:
             goals = ["market" if goal == "performance" else goal for goal in goals]
         return self.compose(scope, goals, question)

@@ -134,3 +134,87 @@ def propensity_match(
         tolerance=float(caliper),
     ).dropna()
     return pairs.assign(distance=(pairs["treated_score"] - pairs["control_score"]).abs())
+
+
+def matched_panel_did(panel: pd.DataFrame) -> pd.DataFrame:
+    """Estimate weighted treatment × post with stock and trading-date effects.
+
+    Args:
+        panel: One design [event-member sessions, fields]. 'symbol' identifies
+            the treated stock for clustering, 'member' the observed stock, and
+            'date' the actual market date. 'outcome' is a decimal return.
+            'treated' and 'post' are binary. 'weight' is a positive row weight.
+
+    Returns:
+        One row with the daily DID coefficient, clustered standard error and
+        observation and cluster counts.
+
+    Notes:
+        The original E study uses K = stocks + dates in its CR1 correction.
+        Stocks reused across events share a fixed effect. A row's cluster
+        always belongs to its event, even for a reused control.
+    """
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.linalg import lsmr
+
+    fields = {"symbol", "member", "date", "outcome", "weight", "treated", "post"}
+    missing = fields.difference(panel)
+    if missing or panel.empty or panel[list(fields)].isna().any().any():
+        raise ValueError(f"panel 应完整且非空，缺少列 {sorted(missing)}")
+    if "study" in panel and panel["study"].nunique() != 1:
+        raise ValueError("panel 每次只能传入一种匹配设计")
+    flags = panel[["treated", "post"]]
+    if not flags.isin([0, 1]).all().all() or len(flags.drop_duplicates()) != 4:
+        raise ValueError("treated、post 应为二元变量且覆盖四个分组")
+    if not panel["treated"].eq(panel["symbol"].eq(panel["member"])).all():
+        raise ValueError("treated 与事件股、成员股的对应关系不一致")
+    if not np.isfinite(panel[["weight", "outcome"]]).all().all() or panel["weight"].le(0).any():
+        raise ValueError("outcome 和 weight 必须有限且权重为正")
+
+    stocks, members = pd.factorize(panel["member"])
+    sessions, dates = pd.factorize(panel["date"])
+    clusters, symbols = pd.factorize(panel["symbol"])
+    count = len(panel)
+    terms = len(members) + len(dates)
+    groups = len(symbols)
+    if count <= terms or groups < 2:
+        raise ValueError(f"样本不足以估计固定效应或聚类误差，行数 {count}，聚类数 {groups}")
+
+    # Sparse weighted indicators [observations, stocks + dates]. Normalize
+    # columns to avoid slow convergence for infrequently observed members.
+    scale = np.sqrt(panel["weight"].to_numpy(dtype=float))
+    columns = np.column_stack((stocks, len(members) + sessions)).ravel()
+    rows = np.arange(count).repeat(2)
+    design = csr_matrix((scale.repeat(2), (rows, columns)), shape=(count, terms))
+    norms = np.sqrt(np.asarray(design.power(2).sum(axis=0)).ravel())
+    design = design.multiply(1 / norms).tocsr()
+
+    def residual(values: pd.Series) -> np.ndarray:
+        """Project a regressor or outcome [rows] off both weighted effects."""
+        target = scale * values.to_numpy(dtype=float)
+        solution, status, *_ = lsmr(
+            design,
+            target,
+            atol=1e-12,
+            btol=1e-12,
+            maxiter=10000,
+        )
+        if status not in {0, 1, 2}:
+            raise ValueError(f"固定效应投影未收敛，LSMR 状态 {status}")
+        return target - design @ solution
+
+    treatment = residual(panel["treated"] * panel["post"])
+    outcome = residual(panel["outcome"])
+    information = float(treatment @ treatment)
+    if information < 1e-12:
+        raise ValueError("双重固定效应吸收了处理变量，无法识别 DID")
+    effect = float(treatment @ outcome) / information
+    scores = np.bincount(clusters, weights=treatment * (outcome - effect * treatment))
+    correction = groups / (groups - 1) * (count - 1) / (count - terms)
+    error = np.sqrt(correction * (scores @ scores)) / information
+    return pd.DataFrame([{
+        "did": effect,
+        "cluster_se": error,
+        "n_obs": count,
+        "n_symbols": groups,
+    }])

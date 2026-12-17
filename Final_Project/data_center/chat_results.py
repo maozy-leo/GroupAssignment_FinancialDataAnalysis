@@ -19,7 +19,12 @@ FIGURE_TITLES = {
     "factor_plot": "因子表现与信息系数",
     "risk_plot": "组合波动风险贡献",
     "did_plot": "双重差分与干预前趋势",
+    "event_plot": "事件日异常收益与累计路径",
     "prediction_plot": "样本外累计准确率与多数类基准",
+    "tree_plot": "样本外累计 Brier 分数",
+    "ar_plot": "收益预测的累计均方根误差",
+    "volatility_plot": "样本外日波动率预测",
+    "spread_plot": "样本外标准化价差",
 }
 TASK_LABELS = {
     "PENDING": "待安排",

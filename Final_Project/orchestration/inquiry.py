@@ -147,7 +147,8 @@ def direct(model: Model, question: str, history: list[dict]) -> Direction:
         "仅当用户要求无条件追加由审查员选择的反例时，followup 选 counterexample，首轮只能做基准，"
         "禁止提前决定反例方法。其他情况 followup 选 none，明确指定的平行实验可以一起做。"
         "沿用上一研究时保留未改条件。可用本地沪深行情、指定股票或银行/科技/医药抽样，"
-        "以及全市场 ST 事件和数据覆盖查询。默认近两年。缺少必要标的可 clarify，"
+        "以及全市场 ST 戴帽摘帽、复牌、涨跌停、极端涨跌的匹配事件研究、DID 和数据覆盖查询。"
+        "全市场事件无需逐只股票代码。默认近两年。缺少必要标的可 clarify，"
         "不猜证券代码，不承诺不存在的数据。message 仅用于澄清或说明无法研究的原因。"
         "只输出纯文本字段，不含 Markdown、链接和交易建议。"
     )
@@ -326,6 +327,7 @@ def challenge(
         )
 
     evidence = summaries(reply["tasks"])
+    has_comparison = any("checked_comparison" in item for item in evidence)
     ids = {item["task_id"] for item in evidence}
     current = {
         item["task_id"] for task in reply["tasks"]
@@ -356,10 +358,19 @@ def challenge(
         "追问对照可使用 prior_evidence 中已审查的历史结果，不得再运行历史任务。"
         "evidence 只能从 allowed_ids 逐字复制完整字符串，保留轮次前缀，"
         "至少引用一个 current_ids 中的实证任务。不要引用 design 中的短名称或工具名。"
+        "方法只报告系数时不得推断系数是否显著。树模型 Brier 与 ECE 越低越好，"
+        "以各项 evidence.checked_comparison 的未舍入比较为准，"
+        "区分校准效果和留样代价、总体误差与逐折表现。不得将费后收益差理解为波动率差。"
         "不可擅加阈值，不得把观察差异解释为统计显著。review 用不含数字的简短定性文字说明"
         "实际证据如何回答问题，unresolved 列出剩余局限，禁止自行估算。"
         "以纯文本作答，不含链接、Markdown 或交易建议。"
     )
+    if has_comparison:
+        prompt += (
+            "本轮有本机逐项计算的 checked_comparison。报告员会直接展示这些对比。"
+            "你的 review 只核对实际执行的方法、样本边界和交付完整性，"
+            "不要复述任何数值、排名、增减方向或模型优劣。unresolved 仅填方法局限。"
+        )
     if followup == "counterexample":
         prompt += (
             "用户无条件要求在基准之后由你独立选择一个反例实验。本轮不能 accept。"

@@ -26,6 +26,20 @@ python -m data_center.app
 
 未指定时间时，默认使用本地行情截止日前两年。按行业抽样时，默认取期初前一个交易日可交易、非 ST 股票中总市值前 5 名，期间固定成分。报告列明实际样本和口径。行业样本不能代表完整行业，原库也缺少可靠的逐项公告及修订时间。
 
+## 研究案例与离线复算
+
+[十二本可独立运行的 Notebook](notebooks/README.md) 复用对话中的注册工具，均保存了实际执行输出。01 至 03 用随附 50ETF 行情研究策略、参数稳定性和方向预测。04 至 06 从本地股票库重建 ST 戴帽、摘帽、复牌、涨跌停和极端涨跌事件，比较匹配对照、异常收益及双重差分估计。
+
+07 至 12 各有一份 [DeepSeek 研究记录和对应 Notebook](notebooks/records/README.md)。案例名链接到实测结果，工作台中的会话还提供决策过程、逐日明细和图表。
+
+| 模块 | 两个研究案例 | 可直接发送给 Agent 的问题 |
+|---|---|---|
+| [时间序列](docs/时间序列.md) | [收益与波动率预测](notebooks/records/07_return_volatility.md)、[银行股双向协整](notebooks/records/08_bank_cointegration.md) | 600519.SH，2021-01-01 至 2026-12-11，样本外从 2024-01-01，做时序诊断，比较滚动 AR(5) 与零收益，并检验 GARCH、EWMA 和历史方差的 VaR 覆盖。 |
+| [树模型](docs/树模型.md) | [随机森林概率校准](notebooks/records/09_tree_calibration.md)、[GBDT 特征消融](notebooks/records/10_tree_ablation.md) | 300750.SZ，2022-01-01 至 2026-12-11，预测未来 1、10 日涨跌，用 GBDT 做特征组消融。 |
+| [资产配置](docs/约束配置.md) | [约束有效前沿](notebooks/records/11_constrained_frontier.md)、[滚动配置与费用](notebooks/records/12_rolling_allocation.md) | 对 600036.SH、601318.SH、600519.SH、600900.SH 做均值方差优化，2022-01-01 至 2025-12-31，单股上限 40%，600036.SH 与 601318.SH 合计上限 45%，求最小方差配置和有效前沿。 |
+
+在智能研究中可以直接提问，例如「全市场 ST 戴帽，做 PSM 匹配、DID 和安慰剂检验，事件窗口 20 日」或「全市场涨跌停后 5 日收益，每类抽取 30 个事件」。[工具协议](docs/工具协议.md)列出输入参数和步骤间的表引用。
+
 ## 模型与 Docker
 
 打开顶部「模型设置」，填入 DeepSeek API Key 或模型名称并保存。所有网页对话共享这份设置。每项优先使用已保存的输入，留空则读取本机环境变量或本目录的 `.env`，配置项见 [.env.example](.env.example)。点击「恢复本机配置」可清除两项输入。

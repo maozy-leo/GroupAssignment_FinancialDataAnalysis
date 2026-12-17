@@ -46,18 +46,21 @@ class MemoryContext:
     the host's scoped artifact storage instead.
     """
 
-    def __init__(self, prices: pd.DataFrame) -> None:
-        """Bind the supplied read-only market slice as dataset_id='prices'.
+    def __init__(self, prices: pd.DataFrame | None = None) -> None:
+        """Optionally bind a read-only market slice as dataset_id='prices'.
 
         Args:
-            prices: Frozen [stock days, fields] with the is_evaluation marker.
+            prices: Frozen [stock days, fields] with the is_evaluation marker,
+                or None for workflows that start with a non-price artifact.
 
         Returns:
             None. Results remain in this process until explicitly exported.
         """
-        if not isinstance(prices, pd.DataFrame) or "is_evaluation" not in prices:
-            raise ValueError("prices 必须是含 is_evaluation 的行情快照")
-        self._tables = {"prices": prices.copy()}
+        self._tables: dict[str, pd.DataFrame] = {}
+        if prices is not None:
+            if not isinstance(prices, pd.DataFrame) or "is_evaluation" not in prices:
+                raise ValueError("prices 必须是含 is_evaluation 的行情快照")
+            self._tables["prices"] = prices.copy()
         self.images: dict[str, bytes] = {}
 
 

@@ -28,3 +28,17 @@
 - `portfolio.optimize_portfolio` 估计非负满仓最小方差权重。用另一段数据进行样本外评价。`risk.risk_attribution` 基于样本协方差分解年化波动率，贡献可为负值。`risk.analyze_risk` 用收益率第 5 百分位数的相反数度量 VaR，并取最差 5% 样本的平均损失度量 CVaR，分位点落在观测之间时按比例分摊边界观测。
 - `statistics` 提供描述统计、相关性、均值检验和循环分块自助法。`econometrics.linear_regression` 支持固定效应和聚类标准误。`estimate_did` 计算两组两期交互项及 HC1 标准误。`propensity_match` 使用逻辑回归和有放回最近邻匹配。因果解释还需考察平行趋势、协变量平衡和处理组选择等识别条件。
 - `machine_learning.purged_folds` 按标签实际可得日期剔除尚未实现的训练标签。`prediction.predict` 使用其生成样本外预测及逐折对照。
+
+## 时序预测、树模型和限仓优化
+
+- [time_series](time_series.py) 提供平稳性、自相关及异方差诊断、滚动 AR 预测和双向协整研究所需的单向回归。[volatility](volatility.py) 按前一日可知的收益预测日方差，比较三类模型的 QLIKE 和高斯 VaR 覆盖。详见[时间序列](../docs/时间序列.md)。
+- [tree_models](tree_models.py) 在 `purged_folds` 上复用量价特征，比较单棵树、随机森林、GBDT 和逻辑回归。独立时间段的概率校准在训练折内再次隔离标签。详见[模型和评分](../docs/树模型.md)。
+- [constrained_portfolio](constrained_portfolio.py) 的 `MeanVariance` 支持收益下限、单股上下限、可交叉的股票组上限与二次效用。`rolling_comparison` 用前两日收盘前已实现的收益估计目标，上日收盘调仓，首个持有日计入费用和收益。详见[约束和成本](../docs/约束配置.md)。
+
+## 行情与事件模块
+
+- [market_checks](market_checks.py) 在既有切片上计算 `build_benchmark`、`data_quality_report` 和 `asof_lookup`。按字段追溯历史记录的日期不等同于可核验的披露时间。
+- [event_detection](event_detection.py) 的 `price_limits` 接受行情长表。`detect_events` 和 `get_event_features` 从只读行情库取数，生成事件清单和同日同行业候选对照。
+- [matching](matching.py) 的 `match_controls` 在候选表内做条件 Logit 或最近邻匹配，输出固定成员、平衡性检查与未匹配记录。
+- [matched_events](matched_events.py) 的 `matched_paths` 将固定成员与市场日历对齐，返回异常收益长表或成员日面板。[events](events.py) 的 `event_diagnostics` 和 `summarize_windows` 分别负责逐日路径与共同样本的窗口比较。[econometrics](econometrics.py) 的 `matched_panel_did` 使用成员日面板估计加权双向固定效应。
+- 通过 [L2 协议](../docs/工具协议.md)调用时，传递前一步的产物 ID 即可。可在[离线研究](../notebooks/README.md)中查看完整示例。
