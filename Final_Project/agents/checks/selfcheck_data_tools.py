@@ -135,12 +135,27 @@ def test_get_data_status() -> str:
     expect(o["n_trading_dates"] == EXPECTED_DATES, "交易日数")
     expect(o["n_symbols"] == EXPECTED_SYMBOLS, "股票数")
     expect(o["n_industries"] == EXPECTED_INDUSTRIES, "行业数")
-    expect(o["has_stock_names"] is False, "应无 stock_names")
+    expect(isinstance(o["has_stock_names"], bool), "has_stock_names 应为 bool")
+    if o["has_stock_names"]:
+        expect(o["tables"]["stock_names"] == o["n_stock_names"] and o["n_stock_names"] > 0,
+               "stock_names 表/计数不一致")
+        expect(o["n_stock_names_missing"] == 0, f"简称缺失 {o['n_stock_names_missing']}")
+        expect(o["n_symbols_with_stock_name"] == EXPECTED_SYMBOLS,
+               f"有简称的价格股票数 {o['n_symbols_with_stock_name']}")
+        expect(abs(o["stock_name_coverage_pct"] - 100.0) < 0.01,
+               f"简称覆盖率 {o['stock_name_coverage_pct']}")
+    else:
+        expect(o["tables"]["stock_names"] == 0 and o["n_stock_names"] == 0,
+               "无 stock_names 时计数应为 0")
+        expect(o["n_symbols_with_stock_name"] == 0 and o["n_stock_names_missing"] == 0,
+               "无 stock_names 时覆盖字段应为 0")
     expect(o["boards"]["BJ"] == 0, "应无 .BJ")
     expect(abs(o["industry_missing_pct"] - 0.56) < 0.02, "行业缺失率")
     expect(o["data_state"] == "真实" and o["is_simulated"] is False, "数据状态")
-    return (f"tables={o['tables']['prices']}x2; {o['date_range']['start']}..{o['date_range']['end']}; "
-            f"{o['n_trading_dates']} dates; {o['n_symbols']} symbols; {o['n_industries']} industries")
+    return (f"tables={o['tables']['prices']}x2+stock_names={o['tables']['stock_names']}; "
+            f"{o['date_range']['start']}..{o['date_range']['end']}; "
+            f"{o['n_trading_dates']} dates; {o['n_symbols']} symbols; {o['n_industries']} industries; "
+            f"has_stock_names={o['has_stock_names']}")
 
 
 def test_get_trading_calendar() -> str:
@@ -246,7 +261,21 @@ def test_search_symbols() -> str:
     expect(o["truncated"] is True, "应截断")
     expect(all(m["symbol"].startswith("600") and m["symbol"].endswith(".SH") for m in o["matches"]), "匹配代码")
     expect(o["matches"][0]["symbol"] == "600000.SH", o["matches"][0]["symbol"])
-    return "搜索 600/SH: 前 5/826，首条 600000.SH"
+    expect(isinstance(o["matches"][0].get("stock_name"), str) and bool(o["matches"][0]["stock_name"]),
+           "代码检索结果应含 stock_name")
+    return "搜索 600/SH: 前 5/826，首条 600000.SH（浦发银行）；含 stock_name"
+
+
+def test_search_symbols_by_name() -> str:
+    o = call("search_symbols", keyword="茅台")
+    expect("error" not in o, o.get("error", ""))
+    expect(o["n_matches_total"] >= 1, f"茅台 n_matches_total={o['n_matches_total']}")
+    expect(any(m["symbol"] == "600519.SH" and "茅台" in (m.get("stock_name") or "")
+               for m in o["matches"]), "茅台名称检索应返回 600519.SH/贵州茅台")
+    o2 = call("search_symbols", keyword="600519", limit=1)
+    expect("error" not in o2 and o2["matches"][0]["stock_name"] == "贵州茅台",
+           "代码检索也应返回 stock_name=贵州茅台")
+    return f"名称检索 茅台 -> {o['n_matches_total']} 条（600519.SH/贵州茅台）；代码检索含 stock_name"
 
 
 def test_data_quality_full() -> str:
@@ -445,7 +474,7 @@ def test_bad_params() -> str:
         ("load_fundamentals", {"symbols": "300325.SZ", "fields": ["nope"]}),
         ("load_panel", {"start": "2024-01-01", "end": "2024-12-31"}),
         ("load_returns", {"symbols": "300325.SZ", "return_type": "x"}),
-        ("search_symbols", {"keyword": "茅台"}),
+        ("search_symbols", {"keyword": ""}),
         ("search_symbols", {"keyword": "600", "limit": 0}),
         ("query_sql", {"sql": "DROP TABLE prices"}),
         ("query_sql", {"sql": "SELECT 1; SELECT 2"}),
@@ -545,6 +574,7 @@ def main() -> int:
         ("load_panel", test_load_panel),
         ("load_returns", test_load_returns),
         ("search_symbols", test_search_symbols),
+        ("search_symbols 名称检索", test_search_symbols_by_name),
         ("data_quality_report (全市场)", test_data_quality_full),
         ("detect_events", test_detect_events),
         ("price_limits", test_price_limits),

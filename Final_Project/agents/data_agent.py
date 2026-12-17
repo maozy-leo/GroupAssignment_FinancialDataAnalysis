@@ -466,8 +466,9 @@ def get_data_status() -> str:
         无。
     Returns:
         JSON 字符串：tool/data_state/tables/date_range/n_trading_dates/n_symbols/
-        n_industries/industry_missing_pct/boards/has_stock_names/st/note；
-        失败返回 {"error": "可读原因"}。
+        n_industries/industry_missing_pct/boards/has_stock_names/n_stock_names/
+        n_stock_names_missing/n_symbols_with_stock_name/stock_name_coverage_pct/
+        st/note；失败返回 {"error": "可读原因"}。
     """
     try:
         with connection_scope() as con:
@@ -496,13 +497,35 @@ def get_data_status() -> str:
                 key = str(suffix).lstrip(".")
                 if key in boards:
                     boards[key] = int(n)
+            has_stock_names = "stock_names" in tables
+            n_stock_names = 0
+            n_stock_names_missing = 0
+            n_symbols_with_stock_name = 0
+            if has_stock_names:
+                n_stock_names, n_stock_names_missing = con.execute(
+                    "SELECT COUNT(*), COUNT(*) FILTER (WHERE stock_name IS NULL OR TRIM(stock_name) = '') "
+                    "FROM stock_names"
+                ).fetchone()
+                n_symbols_with_stock_name = con.execute(
+                    "SELECT COUNT(DISTINCT p.symbol) FROM prices p "
+                    "JOIN stock_names n ON n.symbol = p.symbol "
+                    "WHERE TRIM(COALESCE(n.stock_name, '')) <> ''"
+                ).fetchone()[0]
+            stock_name_coverage_pct = (
+                round(100.0 * int(n_symbols_with_stock_name) / int(n_symbols), 2)
+                if n_symbols else None
+            )
             payload = {
                 "tool": "get_data_status",
                 "data_state": "真实",
                 "is_simulated": False,
                 "db_path": str(resolve_db_path()),
                 "read_only": True,
-                "tables": {"prices": int(n_price), "fundamentals": int(n_fund)},
+                "tables": {
+                    "prices": int(n_price),
+                    "fundamentals": int(n_fund),
+                    "stock_names": int(n_stock_names),
+                },
                 "date_range": {
                     "start": dmin.isoformat() if dmin else None,
                     "end": dmax.isoformat() if dmax else None,
@@ -513,14 +536,23 @@ def get_data_status() -> str:
                 "industry_missing_pct": round(100.0 * int(n_ind_null) / int(n_fund), 2)
                 if n_fund else None,
                 "boards": boards,
-                "has_stock_names": bool("stock_names" in tables),
+                "has_stock_names": bool(has_stock_names),
+                "n_stock_names": int(n_stock_names),
+                "n_stock_names_missing": int(n_stock_names_missing),
+                "n_symbols_with_stock_name": int(n_symbols_with_stock_name),
+                "stock_name_coverage_pct": stock_name_coverage_pct,
                 "st": {
                     "n_st_rows": int(n_st_rows),
                     "n_st_symbols": int(n_st_symbols),
                     "n_untradable_rows": int(n_untradable),
                 },
-                "note": "真实市场数据；本地只读缓存；无网络调用；当前库无 stock_names 表；"
-                f"当前库无 .BJ 数据；数据截止 {dmax.isoformat() if dmax else 'N/A'}。",
+                "note": "真实市场数据；本地只读缓存；无网络调用；"
+                + (
+                    f"当前库含 stock_names 表（证券简称，{int(n_stock_names)} 行；"
+                    f"价格表 {int(n_symbols)} 只股票中 {int(n_symbols_with_stock_name)} 只有简称）；"
+                    if has_stock_names else "当前库无 stock_names 表；"
+                )
+                + f"当前库无 .BJ 数据；数据截止 {dmax.isoformat() if dmax else 'N/A'}。",
             }
             return to_json(payload)
     except Exception as exc:  # noqa: BLE001
@@ -916,38 +948,55 @@ def load_returns(symbols: list[str] | str, start: str | None = None, end: str | 
 
 @tool
 def search_symbols(keyword: str, exchange: str | None = None, limit: int = 50) -> str:
-    """按代码片段检索股票（当前库无证券简称表，不支持按名称搜索）。
+    """按代码片段或证券简称检索股票（有 stock_names 时支持中文简称包含检索）。
 
     Args:
-        keyword: 2-12 位代码片段（数字/字母/点），如 "600"、"300325"、"600519.SH"。
+        keyword: 非空代码片段或证券简称，如 "600"、"600519"、"贵州茅台"；
+            最多 50 个字符；代码与简称搜索均大小写不敏感、按子串包含匹配。
         exchange: SH / SZ / BJ（可带点）；可选。
         limit: 返回条数上限（1-200），默认 50。
     Returns:
-        JSON 字符串：matches（symbol/exchange/board/first_date/last_date/n_rows/
-        is_st_ever）/n_matches/n_matches_total/truncated/note；失败返回 {"error": "可读原因"}。
+        JSON 字符串：matches（symbol/stock_name/exchange/board/first_date/last_date/
+        n_rows/is_st_ever）/n_matches/n_matches_total/truncated/note；
+        旧库若无 stock_names 表则退化为仅代码检索（stock_name 为 null，note 会说明）；
+        失败返回 {"error": "可读原因"}。
     """
     try:
         if not isinstance(keyword, str) or not keyword.strip():
-            raise ValueError("keyword 不能为空；当前库无 stock_names 表，只支持代码片段检索")
+            raise ValueError("keyword 不能为空；支持代码片段或证券简称检索")
         kw = keyword.strip()
-        if not re.match(r"^[0-9A-Za-z.]{2,12}$", kw):
-            raise ValueError(
-                "keyword 只能是 2-12 位代码片段（数字/字母/点）；当前库无 stock_names 表，"
-                "不支持中文简称或拼音搜索"
-            )
+        if len(kw) > 50:
+            raise ValueError("keyword 过长（最多 50 个字符；支持代码片段或证券简称）")
         ex = _exchange_arg(exchange)
         lim = _int_arg(limit, "limit", minimum=1, maximum=200)
         with connection_scope() as con:
-            sql = (
-                "SELECT symbol, MIN(date) AS first_date, MAX(date) AS last_date, "
-                "COUNT(*) AS n_rows, MAX(CASE WHEN is_st THEN 1 ELSE 0 END) AS is_st_ever "
-                "FROM prices WHERE symbol LIKE '%' || ? || '%'"
-            )
-            params: list[Any] = [kw]
-            if ex is not None:
-                sql += " AND symbol LIKE ?"
-                params.append(f"%.{ex}")
-            sql += " GROUP BY symbol ORDER BY symbol"
+            tables = [r[0] for r in con.execute("SHOW TABLES").fetchall()]
+            has_stock_names = "stock_names" in tables
+            if has_stock_names:
+                sql = (
+                    "SELECT p.symbol, n.stock_name, MIN(p.date) AS first_date, MAX(p.date) AS last_date, "
+                    "COUNT(*) AS n_rows, MAX(CASE WHEN p.is_st THEN 1 ELSE 0 END) AS is_st_ever "
+                    "FROM prices p LEFT JOIN stock_names n ON n.symbol = p.symbol "
+                    "WHERE (contains(lower(p.symbol), lower(?)) "
+                    "OR contains(lower(coalesce(n.stock_name, '')), lower(?)))"
+                )
+                params: list[Any] = [kw, kw]
+                if ex is not None:
+                    sql += " AND p.symbol LIKE ?"
+                    params.append(f"%.{ex}")
+                sql += " GROUP BY p.symbol, n.stock_name ORDER BY p.symbol"
+            else:
+                sql = (
+                    "SELECT p.symbol, NULL AS stock_name, MIN(p.date) AS first_date, "
+                    "MAX(p.date) AS last_date, COUNT(*) AS n_rows, "
+                    "MAX(CASE WHEN p.is_st THEN 1 ELSE 0 END) AS is_st_ever "
+                    "FROM prices p WHERE contains(lower(p.symbol), lower(?))"
+                )
+                params = [kw]
+                if ex is not None:
+                    sql += " AND p.symbol LIKE ?"
+                    params.append(f"%.{ex}")
+                sql += " GROUP BY p.symbol ORDER BY p.symbol"
             all_df = con.execute(sql, params).df()
             total = int(len(all_df))
             part = all_df.head(lim).copy()
@@ -957,6 +1006,7 @@ def search_symbols(keyword: str, exchange: str | None = None, limit: int = 50) -
                 rows.append(
                     {
                         "symbol": sym,
+                        "stock_name": rec.get("stock_name"),
                         "exchange": sym.rsplit(".", 1)[-1],
                         "board": _board_of(sym),
                         "first_date": rec["first_date"],
@@ -975,8 +1025,13 @@ def search_symbols(keyword: str, exchange: str | None = None, limit: int = 50) -
                 "n_matches_total": total,
                 "truncated": bool(total > len(rows)),
                 "saved_to": None,
-                "note": "当前库无 stock_names 表，仅支持代码检索；名称/拼音搜索不可用；"
-                "搜索为代码子串匹配，按代码升序截断。",
+                "note": (
+                    "当前库含 stock_names 表：支持代码子串与证券简称中文包含检索（大小写不敏感）；"
+                    "按代码升序截断。"
+                    if has_stock_names
+                    else "当前库无 stock_names 表，仅支持代码检索；名称/拼音搜索不可用；"
+                    "搜索为代码子串匹配，按代码升序截断。"
+                ),
             }
             return to_json(payload)
     except Exception as exc:  # noqa: BLE001

@@ -274,3 +274,50 @@ python .\GroupAssignment_FinancialDataAnalysis-main\Final_Project\agents\verify_
 | 7 | 与既有资产一致性（不 import/改 e_analysis） | **PASS** | 无 e_analysis import；e_analysis 5 个关键文件 hash/mtime 未变；events/matched 对齐 |
 
 **结论**：t7 数据工具库通过 t8 独立验收；可用于后续工作流/看板与分析 Agent 封装。
+
+---
+
+# t37 复核：数据库新增 `stock_names` 后的数据工具验收
+
+**日期**：2026-12-15。**验收人**：verifier（t37，attempt 1）。
+**范围**：t36 对新 DB（prices/fundamentals/stock_names 三表）的适配；只更新 `agents/checks/verify_data_tools.py` 与本报告，不改 t36 文件、e_analysis、C、DB。
+
+## 1. 新 DB 事实（独立 SQL）
+
+- DB sha256 前缀 `c6d739110fdd73ff`（size 1,329,082,368 B）；表：`prices` 8,048,582、`fundamentals` 8,048,582、`stock_names` 5,567；dates 2020-01-02..2026-12-11，1683 dates，5455 price symbols。
+- `get_data_status`：`has_stock_names=true`、`tables.stock_names=5567`、`n_stock_names=5567`、`n_stock_names_missing=0`、`n_symbols_with_stock_name=5455`、`stock_name_coverage_pct=100.0`；与独立 SQL 一致。
+- `search_symbols`：`300325` → 1 条 `300325.SZ / 德威退`；`茅台` → 1 条 `600519.SH / 贵州茅台`（total=1）；`600` → 830 条（limit 50），`600/SH` → 826 条（limit 200）；所有返回 match 均含非空 `stock_name`。
+
+## 2. `verify_data_tools.py` 断言更新
+
+- `get_data_status` 的 `has_stock_names` 由写死 `False` 改为按 `SHOW TABLES` 动态；新增独立校验 stock_names 行数/缺失数/覆盖价格股票数/覆盖率及 note 字段。
+- `search_symbols`：原错误用例 `keyword="茅台"` 改为空串（`keyword=""`，仍为非法参数）；`300325` 增加 `stock_name=德威退`；代码检索要求所有 match 有 stock_name；新增中文简称 `茅台 → 600519.SH/贵州茅台` 用例。
+- 未放宽其它断言；修复了 DuckDB 1.5.5 下独立 SQL 别名 `start` 被保留字拒绝的问题（改为 `run_start`，不改变查询语义/数值）。
+- 结果：**86 PASS / 0 FAIL / 86 checks**（原 t8 为 84；新增 stock_names 状态与中文简称检索 2 项），99.5s；脚本内 selfcheck 两次均 26/0。
+
+## 3. 新 DB 下 E 回归抽查
+
+| 命令 | 结果 | 耗时 |
+|---|---|---:|
+| `python agents/checks/selfcheck_data_tools.py` | **26 PASS / 0 FAIL / 26** | 30.6s |
+| `python agents/checks/verify_data_tools.py` | **86 PASS / 0 FAIL / 86** | 99.5s |
+| `python agents/checks/selfcheck_e_agent.py` | **9 PASS / 0 FAIL / 9** | 18.5s |
+| `python agents/checks/verify_event_agent.py` | **54 PASS / 0 FAIL / 54** | 28.2s |
+| `python agents/checks/verify_exit_agent.py` | **92 PASS / 0 FAIL / 92** | 25.4s |
+| `python agents/checks/verify_still_st.py` | **53 PASS / 0 FAIL / 53** | 9.8s |
+| `python agents/checks/verify_t14_fixes.py` | **53 PASS / 0 FAIL / 53** | 13.5s |
+| `MARKET_DB=... python agents/checks/verify_extra_results.py` | **53 PASS / 0 FAIL / 53**（含 1 项既有低风险泛称路径说明） | 80.6s |
+| `MARKET_DB=... python e_analysis/scripts/verify_extra.py` | **45 PASS / 0 FAIL / 45** | 11.5s |
+
+- `selfcheck_exit_agent` 因其中 `st_event_study` 回归在当前环境耗时约 9–10 分钟，本轮未重复等待；`verify_exit_agent` 92/92 已直接覆盖摘帽默认值与参数；`selfcheck_e_agent`/`verify_event_agent` 覆盖戴帽。`selfcheck_data_tools` 直接 26/26；`verify_data_tools` 内含 selfcheck 两次 26/0。
+- 新 DB 下所有数值断言通过，**未发现任何 E 结果数值变化**；`prices/fundamentals` 行数、旧 E 结果与额外事件结果均复现。
+
+## 4. 只读/一致性
+
+- DB size/sha 前后不变（`c6d739110fdd73ff…`）；e_analysis 115 文件 hash/mtime 前后不变（`verify_extra` 重写 `extra_verification.md` 字节相同、mtime 已恢复）；C 44 文件 + `analysis_agents_c.py` 未变；cache 空、`__pycache__` 已清理。
+- 文档：`TOOLS.md` 已改为三表事实 `prices/fundamentals 8,048,582 + stock_names 5,567`、`has_stock_names=true`、新字段与名称检索说明；未发现“无 stock_names / 无简称表 / 名称检索不可用 / 只能按代码 / 关键词不能是茅台 / 无第三张表”等旧陈述。`e_analysis/README.md` 未声明无 stock_names（不涉及该旧陈述），无冲突。
+
+## 5. 最终判定
+
+**PASS — 新数据库 `stock_names` 适配通过；`verify_data_tools` 86/86；新 DB 下 E 戴帽/摘帽/仍 ST/补充事件数值全部复现，无异常；C/旧 E/DB 未被修改。** 更新后的验收脚本与报告均在 `agents/checks/`；`t37` 无 blocker。
+
