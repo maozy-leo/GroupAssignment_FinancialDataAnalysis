@@ -1,6 +1,6 @@
 # 09　贵州茅台的五日概率校准
 
-[案例索引](README.md) · [研究对话](http://127.0.0.1:8050/?view=research&conversation=8329a130a9e94b79952f05826af7c461) · [离线 Notebook](../09_tree_calibration.ipynb)
+[案例索引](../../README.md#研究案例) · [研究对话](http://127.0.0.1:8050/?view=research&conversation=8329a130a9e94b79952f05826af7c461) · [离线 Notebook](../09_tree_calibration.ipynb)
 
 在相同的缩短训练集上，校准把随机森林的 Brier 从 0.26390 降至 0.26179，分箱误差反而增大。全量训练的 Brier 为 0.25645，校准未补回留样成本。
 

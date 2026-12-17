@@ -1,6 +1,6 @@
 # 08　工商银行与农业银行的双向协整
 
-[案例索引](README.md) · [研究对话](http://127.0.0.1:8050/?view=research&conversation=cb5baff9fed747628b0a18893b12ef9d) · [离线 Notebook](../08_bank_cointegration.ipynb)
+[案例索引](../../README.md#研究案例) · [研究对话](http://127.0.0.1:8050/?view=research&conversation=cb5baff9fed747628b0a18893b12ef9d) · [离线 Notebook](../08_bank_cointegration.ipynb)
 
 训练期对数价格相关系数为 0.8621。两个方向的协整检验都未拒绝无协整，价差在样本外频繁越界，两组误差修正预测也都落后于零收益基准。仅凭相关性难以支持稳定配对。
 

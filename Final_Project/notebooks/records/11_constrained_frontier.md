@@ -1,6 +1,6 @@
 # 11　八只股票的约束有效前沿
 
-[案例索引](README.md) · [研究对话](http://127.0.0.1:8050/?view=research&conversation=a1bedef8f8c848c9aa613ccd17db19df) · [离线 Notebook](../11_constrained_frontier.ipynb)
+[案例索引](../../README.md#研究案例) · [研究对话](http://127.0.0.1:8050/?view=research&conversation=a1bedef8f8c848c9aa613ccd17db19df) · [离线 Notebook](../11_constrained_frontier.ipynb)
 
 在单股和金融股组限仓下，把年化算术均值下限设为 8% 后，最低年化波动率从 16.023% 升至 16.136%。两项都是样本内估计，收益下限不代表未来回报。
 

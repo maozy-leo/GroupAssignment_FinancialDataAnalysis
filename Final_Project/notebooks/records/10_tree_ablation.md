@@ -1,6 +1,6 @@
 # 10　宁德时代的跨期限特征消融
 
-[案例索引](README.md) · [研究对话](http://127.0.0.1:8050/?view=research&conversation=ee2552d5687f48f79b3660b14324284d) · [离线 Notebook](../10_tree_ablation.ipynb)
+[案例索引](../../README.md#研究案例) · [研究对话](http://127.0.0.1:8050/?view=research&conversation=ee2552d5687f48f79b3660b14324284d) · [离线 Notebook](../10_tree_ablation.ipynb)
 
 次日预测去掉成交量组后 Brier 增加 0.00125，十日预测则减少 0.00210。十日预测删除波动率组改善最多，但仍落后于训练期上涨频率基准。
 

@@ -1,6 +1,6 @@
 # 12　滚动配置的调仓间隔与成本
 
-[案例索引](README.md) · [研究对话](http://127.0.0.1:8050/?view=research&conversation=25d4a77182454619ab8212975dcee97e) · [离线 Notebook](../12_rolling_allocation.ipynb)
+[案例索引](../../README.md#研究案例) · [研究对话](http://127.0.0.1:8050/?view=research&conversation=25d4a77182454619ab8212975dcee97e) · [离线 Notebook](../12_rolling_allocation.ipynb)
 
 每 21 日调仓、买卖各收 10 bp 时，均值方差组合的样本外净累计收益为 33.60%，高于等权的 27.39%，低于最小方差的 51.14%。改为每 63 日调仓或将费用提高至 30 bp，相对等权的优势均缩小。三种情景下效用组合的波动率略低于等权，最大回撤更深。
 

@@ -1,6 +1,6 @@
 # 07　贵州茅台的收益与波动率预测
 
-[案例索引](README.md) · [研究对话](http://127.0.0.1:8050/?view=research&conversation=0b7e6261bb504a35873ae4776fad9f10) · [离线 Notebook](../07_return_volatility.ipynb)
+[案例索引](../../README.md#研究案例) · [研究对话](http://127.0.0.1:8050/?view=research&conversation=0b7e6261bb504a35873ae4776fad9f10) · [离线 Notebook](../07_return_volatility.ipynb)
 
 AR(5) 的次日收益预测未胜过零收益基准。GARCH 的 QLIKE 最低，EWMA 的超损率最接近 5%。这两项指标衡量不同目标，不能用一个损失值比较收益和方差的可预测性。
 
