@@ -101,6 +101,7 @@ class Task(StrictModel):
     parents: list[str] = Field(default_factory=list, max_length=16)
     industry: Industry | None = None
     strategy: Strategy | None = None
+    custom_predictor: str | None = Field(default=None, min_length=1, max_length=80)
 
 
     @property
@@ -144,6 +145,8 @@ class Design(StrictModel):
         if datasets and not (self.scope.universe or self.scope.industries):
             raise ValueError("请提供股票池，例如 600519.SH、000858.SZ")
         for task in self.tasks:
+            if task.custom_predictor and task.objective != "custom":
+                raise ValueError("指定的非内置预测模型需要自定义研究任务")
             if task.industry and task.industry not in self.scope.industries:
                 raise ValueError("不能访问研究范围外的行业")
             if any(by_id[parent].industry != task.industry for parent in task.parents):
@@ -508,6 +511,44 @@ def _scope_methods(question: str, design: Design) -> Design:
     return Design(scope=design.scope, tasks=tasks)
 
 
+def _replace_predictor(question: str, tasks: list[dict]) -> list[dict] | None:
+    """Keep the requested classifier when revising a previous prediction.
+
+    Args:
+        question: Follow-up that may change both the estimator and its horizon.
+        tasks: Serialized tasks from the previous design, never mutated.
+
+    Returns:
+        Revised tasks, or None if there is no explicit classifier change.
+    """
+    replacement = re.search(
+        r"(?:模型|分类器)\s*(?:改用|换用|改为|改成|换成|换为|替换为)\s*([^，,。；;！？\n]+)",
+        question,
+    )
+    if not replacement:
+        return None
+    targets = [
+        i for i, task in enumerate(tasks)
+        if task["objective"] == "prediction" or task.get("custom_predictor")
+    ]
+    if not targets:
+        return None
+    if len(targets) > 1:
+        raise ValueError("上一轮有多个预测任务，请指定需要更换模型的研究。")
+
+    name = replacement[1].strip()
+    is_builtin = bool(re.fullmatch(r"(?:量价)?逻辑回归|logistic\s*regression", name, re.I))
+    index = targets[0]
+    revised = tasks.copy()
+    revised[index] = {
+        **tasks[index],
+        "objective": "prediction" if is_builtin else "custom",
+        "custom_predictor": None if is_builtin else name,
+        "goal": f"用{name}进行量价涨跌预测，按指定期限进行扩张窗口样本外验证",
+    }
+    return revised
+
+
 def _parameter_revision(question: str, previous: dict, scope: Scope) -> Design | None:
     """Recognize a controlled rerun of the preceding study.
 
@@ -525,6 +566,8 @@ def _parameter_revision(question: str, previous: dict, scope: Scope) -> Design |
     changed = {key for key, value in scope.model_dump().items() if before.get(key) != value}
     if changed.intersection({"universe", "industries", "treated_symbols", "strategy"}):
         return None
+    if revised := _replace_predictor(question, previous["tasks"]):
+        return Design.model_validate({"scope": scope, "tasks": revised})
     if not re.search(HOLD_OTHER_SETTINGS, question) and not re.search(CHANGE_VALUE, question):
         if changed not in ({"oos_start"}, {"intervention_date"}):
             return None
@@ -549,6 +592,7 @@ def _branches(design: Design) -> Counter:
             task.industry,
             task.objective,
             task.strategy,
+            task.custom_predictor,
             tuple(sorted(by_id[parent] for parent in task.parents)),
         )
         for task in design.tasks
@@ -588,6 +632,8 @@ class PlannerAgent:
             "等权风险归因独立用 attribution。因子预测力仅指截面检验，不可附加分类器。"
             "prediction 只支持一个证券，明确要求分类训练时才使用，一次覆盖所有 horizons 的量价逻辑回归、"
             "去除越界标签、扩张窗口训练、逐折和基准评估。"
+            "指定其他预测模型时必须用 custom，在 custom_predictor 中填写模型名称，"
+            "仅调整预测期限时保留此前指定的模型。其他任务省略 custom_predictor。"
             "did 含日收益双重差分、干预前趋势、中点安慰剂和图。"
             "allocation 含最小方差、单股约束，提供 oos_start 时还包含样本外等权对比、"
             "风险贡献和图，无须另建风险或组合任务。"

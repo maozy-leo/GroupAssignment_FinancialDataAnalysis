@@ -9,7 +9,12 @@ from financial_core import predict
 from financial_core.events import _summarize
 from orchestration.assessment import _check_ledger, _check_trades
 from orchestration.design import Scope
-from orchestration.validation import check_event, check_prediction
+from orchestration.validation import (
+    check_event,
+    check_forecast_labels,
+    check_prediction,
+    check_prediction_splits,
+)
 from research_tools import RESEARCH_REGISTRY, MemoryContext, ToolRequest
 
 
@@ -72,6 +77,34 @@ class ReviewTests(unittest.TestCase):
             corrupted.loc[0, column] = value
             with self.subTest(column=column), self.assertRaises(ValueError):
                 _check_ledger(corrupted, result.metrics)
+
+
+    def test_custom_forecast_uses_real_trading_sessions(self) -> None:
+        """Require every requested horizon and reject maturity on the first test day."""
+        scope = Scope(start="2024-01-08", end="2024-01-31", horizons=[1, 2])
+        header = b"horizon,train_end_date,test_start_date\n"
+        first = b"1,2024-01-04,2024-01-08\n"
+        second = b"2,2024-01-03,2024-01-08\n"
+        check_prediction_splits(scope, _quotes(), header + first + second)
+        with self.assertRaisesRegex(ValueError, "期限"):
+            check_prediction_splits(scope, _quotes(), header + first)
+        for last_day in (b"2024-01-04", b"2024-01-05", b"2024-01-06"):
+            with self.subTest(date=last_day), self.assertRaises(ValueError):
+                invalid = second.replace(b"2024-01-03", last_day)
+                check_prediction_splits(scope, _quotes(), header + first + invalid)
+
+
+    def test_custom_forecast_labels_have_matured_at_scoring_time(self) -> None:
+        """Allow realization at the sample cutoff and reject missing or altered outcomes."""
+        prices = _quotes()
+        scope = Scope(start="2024-01-02", end="2024-01-08", horizon=2)
+        header = b"date,y_true\n"
+        valid = header + b"2024-01-04,1\n"
+        note = check_forecast_labels(scope, prices, valid)
+        self.assertIn("最晚兑现日 2024-01-08", note)
+        for record in (b"2024-01-04,0", b"2024-01-05,1", b"2024-01-06,1"):
+            with self.subTest(row=record), self.assertRaises(ValueError):
+                check_forecast_labels(scope, prices, header + record)
 
 
     def test_leaking_forecast(self) -> None:

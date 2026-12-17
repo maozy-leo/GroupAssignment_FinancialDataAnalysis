@@ -20,7 +20,9 @@ from research_tools import RESEARCH_REGISTRY, ToolError, ToolRequest, ToolResult
 from research_tools.contracts import StrictModel
 from workspace.artifacts import ArtifactContext
 
+from .design import Scope
 from .model import Model
+from .validation import check_prediction_splits
 
 
 LOGGER = logging.getLogger(__name__)
@@ -88,9 +90,14 @@ def inspect_function(function: FunctionType) -> str:
         function: A trusted function from search_library.
 
     Returns:
-        Concise documentation for program synthesis.
+        Import statement, signature and bounded documentation for program synthesis.
     """
-    return f"{inspect.signature(function)}\n{(inspect.getdoc(function) or '')[:600]}"
+    module = function.__module__
+    name = function.__name__
+    usage = f"from {module} import {name}\n{name}{inspect.signature(function)}"
+    if module in {"financial_core.features", "financial_core.machine_learning"}:
+        return f"{usage}\n{(inspect.getdoc(function) or '')[:600]}"
+    return usage
 
 
 def read_execution_log(log: str) -> str:
@@ -182,12 +189,22 @@ class CodeAgent:
         payload = {
             "request": request.inputs,
             "columns": check.provenance["columns"],
-            "library": {
-                key: inspect_function(value) if ".features." in key else str(inspect.signature(value))
-                for key, value in library.items()
-            },
+            "library": {key: inspect_function(value) for key, value in library.items()},
             "research_tools": [item["name"] for item in RESEARCH_REGISTRY.catalog()],
         }
+        if request.inputs.get("required_predictor"):
+            payload["prediction_protocol"] = (
+                "使用 required_predictor 指定的模型和 scope.horizons 或 scope.horizon 指定的期限。"
+                "以下为未另行指定时沿用的量价预测口径。单股用 price_history、price_volume_features。"
+                "在完整交易日历上构建未来标签及兑现日期，随后仅保留可交易、特征及标签完整的日期。"
+                "用 purged_folds(label_dates, start) 逐折拟合，每折仅用训练集确定多数类。"
+                "训练标签兑现日必须严格早于该折首个测试日，相等也不能进入训练集。"
+                "测试期按评分区间截取，合并样本外预测后计算指标。保存 predictions.csv，"
+                "至少含 date（信号日期）、horizon（整数交易日数）、y_true（到期复权价上涨为 1，否则为 0）。"
+                "必须另存 folds.csv，每行代表实际拟合的一折，列 horizon（整数交易日数）、"
+                "train_end_date（最后训练样本的信号日，不是标签兑现日）、test_start_date（首个测试日），"
+                "日期格式 YYYY-MM-DD。系统将根据原始交易日历复核。"
+            )
         artifacts = []
         provenance = {"dataset_id": dataset_id, "maturity": "experimental"}
         reason = "未获得有效研究代码。请检查模型配置，或尝试已有研究方法。"
@@ -247,6 +264,17 @@ class CodeAgent:
                     reason = f"隔离测试或执行失败，{read_execution_log(worker.log)}"
                     payload.update(previous=script.model_dump(), failure=reason)
                     continue
+                if request.inputs.get("required_predictor"):
+                    try:
+                        check_prediction_splits(
+                            Scope.model_validate(request.inputs["scope"]),
+                            context.read_table(dataset_id),
+                            worker.inspect_artifact("folds.csv"),
+                        )
+                    except (ValueError, KeyError):
+                        reason = "请核对 folds.csv 的期限及日期，训练标签兑现日须严格早于测试折首日"
+                        payload.update(previous=script.model_dump(), failure=reason)
+                        continue
                 findings = Findings.model_validate_json(worker.inspect_artifact("result.json"))
                 if any(not key.isidentifier() or len(key) > 60 for key in findings.metrics):
                     raise ValueError("指标名应是简短标识符")

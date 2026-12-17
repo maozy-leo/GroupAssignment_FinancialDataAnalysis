@@ -317,7 +317,12 @@ class ResearchAgent:
             reply["content"] = "正在审查数据、计算与方法…"
             checkpoint()
             context = ArtifactContext(self.workspace, reply["artifacts"], run_id=reply["run_id"])
-            decision = self.reviewer.review(question, reply, context)
+            decision = self.reviewer.review(
+                question,
+                reply,
+                context,
+                prior=reviewed,
+            )
             reply["review"].append(decision.note)
             if cancelled():
                 raise CancelledError

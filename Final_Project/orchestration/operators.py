@@ -344,6 +344,9 @@ class ToolAgent:
             r"摘帽|戴帽|\bST\b", job.question, re.I
         ):
             catalog.pop("event_study", None)
+        if job.task.custom_predictor:
+            # train_predictor cannot be configured with an alternative estimator.
+            catalog.pop("train_predictor", None)
         if direct in catalog:
             if direct in {"backtest_strategy", "transaction_cost_test", "stress_test"}:
                 return [Step(tool=direct, inputs=spec) for spec in _strategies(job)]
@@ -370,6 +373,7 @@ class ToolAgent:
             {
                 "goal": job.task.goal,
                 "question": job.question,
+                "required_predictor": job.task.custom_predictor,
                 "scope": job.design.scope.model_dump(),
                 "tools": [
                     {
@@ -386,6 +390,11 @@ class ToolAgent:
         )
         # Only an explicit empty proposal authorizes delegation to the Code Agent.
         if composition is None:
+            if job.task.custom_predictor:
+                raise ValueError(
+                    f"无法为指定模型「{job.task.custom_predictor}」选择工具。"
+                    "内置预测仅支持逻辑回归，请检查在线模型配置后重试。"
+                )
             raise ValueError("工具选择未获得有效模型决策，不能转交代码执行")
         if any(step.tool not in catalog for step in composition.steps):
             raise ValueError("工具选择超出当前研究范围，请重新规划")
@@ -406,6 +415,7 @@ class ToolAgent:
             request = job.request("execute_python", {
                 "goal": job.task.goal,
                 "question": job.question,
+                "required_predictor": job.task.custom_predictor,
                 "scope": job.design.scope.model_dump(),
                 "dataset_id": job.reference("prices"),
             })

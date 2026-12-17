@@ -10,13 +10,22 @@ import numpy as np
 import pandas as pd
 from pydantic import Field
 
+from financial_core.prediction import MAX_FOLDS, MIN_TEST, MIN_TRAIN
 from research_tools.contracts import StrictModel
 from workspace.artifacts import ArtifactContext
 
 from .design import Scope
 from .model import Model
 from .report_tables import comparison_overview, render_sections
-from .validation import check_allocation, check_did, check_event, check_factors, check_prediction
+from .validation import (
+    check_allocation,
+    check_did,
+    check_event,
+    check_factors,
+    check_forecast_labels,
+    check_prediction,
+    check_prediction_splits,
+)
 
 
 class ReviewDecision(StrictModel):
@@ -66,6 +75,13 @@ def _method_details(result: dict) -> dict:
         "train_start", "train_end", "oos_start", "oos_end", "return_basis", "rebalance",
     )
     details = {"parameters": parameters, **{key: source[key] for key in fields if key in source}}
+    if result["tool"] == "train_predictor":
+        parameters.update(
+            model="量价逻辑回归",
+            min_train=MIN_TRAIN,
+            min_test=MIN_TEST,
+            max_folds=MAX_FOLDS,
+        )
     if result["tool"] == "evaluate_allocation":
         for field in ("evaluation_start", "evaluation_end", "common_start", "common_end", "common_days"):
             details.pop(field, None)
@@ -236,6 +252,7 @@ class ReviewerAgent:
         question: str,
         reply: dict,
         context: ArtifactContext,
+        prior: dict | None = None,
     ) -> ReviewDecision:
         """Inspect stored evidence and request a bounded, independent supplement.
 
@@ -243,6 +260,7 @@ class ReviewerAgent:
             question: Research question.
             reply: Current exchange with all rounds.
             context: Grant for exactly these published artifacts.
+            prior: Preceding study selected for a follow-up, if any.
 
         Returns:
             Approval, rejection or a new methodological objective.
@@ -313,6 +331,22 @@ class ReviewerAgent:
                     source = result["provenance"]
                     if not source["tests_passed"]:
                         raise ValueError("自定义算法缺少有效测试")
+                    if task.get("custom_predictor"):
+                        if not {"folds", "predictions"}.issubset(refs):
+                            raise ValueError("自定义预测缺少训练折或样本外预测明细")
+                        scope = Scope.model_validate(reply["design"]["scope"])
+                        source["parameters"] = {
+                            "requested_predictor": task["custom_predictor"],
+                            "horizons": scope.horizons or [scope.horizon],
+                            "start": scope.start,
+                            "end": scope.end,
+                        }
+                        prices = context.read_table(source["dataset_id"])
+                        folds, _ = context.read_file(refs["folds"])
+                        predictions, _ = context.read_file(refs["predictions"])
+                        check_prediction_splits(scope, prices, folds)
+                        checks.append("已按交易日历复核每折训练标签均严格早于该折首个测试日")
+                        checks.append(check_forecast_labels(scope, prices, predictions))
                     # Failed revisions remain downloadable, but only review the pair executed.
                     program_refs = {
                         ref["type"]: ref["id"] for ref in result["artifacts"]
@@ -334,9 +368,17 @@ class ReviewerAgent:
         available = set()
         if completed.intersection({"comparison", "backtest", "robustness"}):
             available = {"costs", "sensitivity", "risk"} - completed
+        prior_methods = []
+        if prior and any(task.get("custom_predictor") for task in reply["tasks"]):
+            prior_methods = [
+                _method_details(item) for task in prior["tasks"] for item in task["results"]
+                if item["tool"] in {"train_predictor", "execute_python"}
+            ]
         decision = self.model.decide(
             "Reviewer",
             "审查研究方法、代码时序、测试有效性与证据是否覆盖问题。禁止调整参数追逐收益。"
+            "自定义方法的 parameters 为请求约束，实际实现与超参数需核对 scripts 中归档的运行源码。"
+            "换模时对照 prior_methods 检查保留条件，区分训练折标签截止日与事后评分截止日。"
             "仅在原问题缺少必要检验时从 allowed_supplements 中选一项，其他情况 supplement 为 null。"
             "costs 只衡量信号交易策略的费用，risk 是股票池等权风险测算，不能代替统计推断。"
             "不通过时说明真实缺陷。区分方法局限和执行错误，不要把额外研究建议作为必做项。"
@@ -346,6 +388,7 @@ class ReviewerAgent:
                 "evidence": summaries(reply["tasks"]),
                 "scripts": scripts,
                 "prior_reviews": reply["review"],
+                "prior_methods": prior_methods,
                 "allowed_supplements": sorted(available),
             },
             ReviewDecision,
@@ -454,7 +497,8 @@ class ReportAgent:
             "Report",
             "仅写两句简洁中文，解释定性结论和局限。表格会另列数字，不要复述。"
             "禁止使用任何阿拉伯数字、日期、证券代码、百分号、链接或买卖建议。"
-            "示例用词是均线策略、动量策略、样本期、正收益占比。",
+            "仅描述本次证据和审查意见明确支持的方法与结果。"
+            "不要推断未提供的历史研究内容，也不要为其他实验补充假设。",
             {"question": question, "evidence": evidence, "review": reply["review"]},
             Commentary,
         )

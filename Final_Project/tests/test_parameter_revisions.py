@@ -4,7 +4,7 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from orchestration.design import Design, PlannerAgent, Scope
-from orchestration.operators import Assignment, ToolAgent, _inputs
+from orchestration.operators import Assignment, Composition, Step, ToolAgent, _inputs
 from research_tools import RESEARCH_REGISTRY
 from workspace.artifacts import ArtifactContext
 
@@ -136,6 +136,55 @@ class ParameterRevisionTests(TestCase):
         for plan in (grid, single):
             inputs = self._requests(plan, "train_predictor")
             self.assertEqual([item["horizon"] for item in inputs], plan.scope.horizons)
+
+
+    def test_replacing_classifier_and_horizon_survives_later_reruns(self) -> None:
+        """Disallow a silent logistic regression fallback after a method change."""
+        scope = BASE.model_copy(update={"universe": BASE.universe[:1], "horizons": [5]})
+        first = self.planner.compose(scope, ["prediction"], "量价逻辑回归预测")
+        original = first.model_dump()
+        text = "把预测期改为未来10个交易日，模型改用随机森林，其他条件不变。"
+        for proposal in (None, first, self.planner.compose(scope, ["custom"], text)):
+            with self.subTest(proposal=proposal):
+                self.model.decide.return_value = proposal
+                plan, _ = self.planner.plan(text, original)
+                self.assertEqual(plan.scope.horizons, [10])
+                self.assertEqual(plan.tasks[-1].objective, "custom")
+                self.assertEqual(plan.tasks[-1].custom_predictor, "随机森林")
+                self.assertEqual(original, first.model_dump())
+
+        self.model.decide.return_value = first
+        revised = self._revise(plan, "预测期改为7个交易日", horizon=7, horizons=[7])
+        self.model.decide.return_value = None
+        restored, _ = self.planner.plan("模型换成逻辑回归", revised.model_dump())
+        self.assertIsNone(restored.tasks[-1].custom_predictor)
+        self.assertEqual(self._requests(restored, "train_predictor")[0]["horizon"], 7)
+
+
+    def test_custom_classifier_excludes_incompatible_builtin(self) -> None:
+        """A missing tool decision cannot authorize code or a different classifier."""
+        scope = BASE.model_copy(update={"universe": BASE.universe[:1]})
+        first = self.planner.compose(scope, ["prediction"], "量价逻辑回归预测")
+        text = "模型改用随机森林"
+        plan, _ = self.planner.plan(text, first.model_dump())
+        job = Assignment(
+            run_id="run",
+            task_id=plan.tasks[-1].id,
+            task=plan.tasks[-1],
+            question=text,
+            design=plan,
+            context=Mock(spec=ArtifactContext),
+        )
+        agent = ToolAgent(self.model)
+        with self.assertRaisesRegex(ValueError, "随机森林"):
+            agent.select(job)
+        catalog = self.model.decide.call_args.args[2]["tools"]
+        self.assertNotIn("train_predictor", {item["name"] for item in catalog})
+        self.model.decide.return_value = Composition(steps=[Step(tool="train_predictor")])
+        with self.assertRaisesRegex(ValueError, "超出当前研究范围"):
+            agent.select(job)
+        self.model.decide.return_value = Composition(steps=[])
+        self.assertEqual(agent.select(job), [])
 
 
     def test_factor_history_and_forecast_are_distinct(self) -> None:

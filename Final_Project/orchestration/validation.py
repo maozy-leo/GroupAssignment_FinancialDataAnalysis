@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from io import BytesIO
+
 import numpy as np
 import pandas as pd
 
@@ -136,6 +138,81 @@ def _match(actual: object, expected: object, name: str) -> None:
         rtol=1e-9,
     )
     _require(consistent, f"{name} 复算不一致")
+
+
+def check_prediction_splits(scope: Scope, prices: pd.DataFrame, evidence: bytes) -> None:
+    """Verify the maturity of training labels after replacing the built-in classifier.
+
+    Args:
+        scope: Inherited trading horizons and evaluation bounds.
+        prices: Frozen single-symbol history [sessions, fields], including warmup.
+        evidence: UTF-8 CSV with the last training signal and first test date per fold.
+
+    Returns:
+        None. Missing evidence or a training label reaching the test window raises ValueError.
+    """
+    folds = pd.read_csv(BytesIO(evidence), dtype=str)
+    columns = {"horizon", "train_end_date", "test_start_date"}
+    _require(columns.issubset(folds), "缺少预测折的训练或测试边界")
+    horizons = scope.horizons or [scope.horizon]
+    _require(set(folds["horizon"]) == set(map(str, horizons)), "预测期限与研究设定不一致")
+    dates = pd.DatetimeIndex(prices["date"]).sort_values()
+    _require(dates.is_unique, "单股预测需要唯一交易日")
+    training = dates.get_indexer(pd.to_datetime(folds["train_end_date"], format="%Y-%m-%d"))
+    testing = dates.get_indexer(pd.to_datetime(folds["test_start_date"], format="%Y-%m-%d"))
+    _require((training >= 0).all() and (testing >= 0).all(), "预测折日期不属于行情快照")
+    _require(
+        (training + folds["horizon"].astype(int).to_numpy() < testing).all(),
+        "训练标签兑现日必须严格早于测试折首日",
+    )
+    _require(
+        dates[testing].min() >= pd.Timestamp(scope.start)
+        and dates[testing].max() <= pd.Timestamp(scope.end),
+        "测试折首日超出样本区间",
+    )
+
+
+def check_forecast_labels(scope: Scope, prices: pd.DataFrame, evidence: bytes) -> str:
+    """Rebuild out-of-sample labels independently of the generated classifier.
+
+    Args:
+        scope: Permitted scoring period and requested horizons.
+        prices: Frozen single-symbol history [sessions, fields] with adjusted closes.
+        evidence: Prediction CSV with signal dates and binary realized labels.
+
+    Returns:
+        Verified sample sizes and latest signal and realization dates for the reviewer.
+    """
+    rows = pd.read_csv(BytesIO(evidence))
+    _require({"date", "y_true"}.issubset(rows), "缺少预测日期或实际涨跌标签")
+    horizons = scope.horizons or [scope.horizon]
+    if len(horizons) == 1 and "horizon" not in rows:
+        rows["horizon"] = horizons[0]
+    _require(
+        "horizon" in rows and set(rows["horizon"]) == set(horizons),
+        "预测明细未覆盖指定期限",
+    )
+    quotes = prices.set_index("date")["adj_close"].sort_index()
+    quotes.index = pd.DatetimeIndex(quotes.index)
+    notes = []
+    for horizon, group in rows.groupby("horizon"):
+        dates = pd.DatetimeIndex(pd.to_datetime(group["date"], format="%Y-%m-%d"))
+        positions = quotes.index.get_indexer(dates)
+        _require(
+            dates.is_unique and (positions >= 0).all() and dates.min() >= pd.Timestamp(scope.start),
+            "预测信号日重复或超出评分期",
+        )
+        maturity = positions + int(horizon)
+        _require(maturity.max() < len(quotes), "预测标签尚未兑现")
+        last = quotes.index[maturity.max()]
+        _require(last <= pd.Timestamp(scope.end), "预测标签超出截止日")
+        actual = quotes.iloc[maturity].to_numpy() > quotes.iloc[positions].to_numpy()
+        _match(pd.to_numeric(group["y_true"]), actual, "样本外涨跌标签")
+        notes.append(
+            f"{horizon} 日预测共 {len(group)} 条，逐条核对涨跌标签一致，"
+            f"最后信号日 {dates.max().date()}，最晚兑现日 {last.date()}，样本截至 {scope.end}"
+        )
+    return "。".join(notes)
 
 
 def check_prediction(scope: Scope, prices: pd.DataFrame, tables: Tables) -> str:

@@ -87,6 +87,8 @@ class Decisions(Model):
         self.calls.append(role)
         if role == "Code":
             assert "financial_core.features.returns" in context["library"]
+            feature = context["library"]["financial_core.features.price_volume_features"]
+            assert feature.startswith("from financial_core.features import price_volume_features\n")
             assert "adj_close" in context["columns"]
             return SCRIPT
         if role == "Tool":
