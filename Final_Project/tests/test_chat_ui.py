@@ -93,6 +93,16 @@ class ChatUITests(TestCase):
         return response.get_json()["response"]
 
 
+    def test_new_chat_opens_without_suggested_experiments(self) -> None:
+        """Leave the first research question to the user."""
+        page = str(chat_page({}, "2026-12-16"))
+        self.assertIn("chat-question", page)
+        self.assertNotIn("data-prompt", page)
+        self.assertNotIn("选择示例", page)
+        self.service.create.assert_not_called()
+        self.service.submit.assert_not_called()
+
+
     def test_stock_selection_is_an_editable_draft(self) -> None:
         """Visiting a stock link or sending blank text must not create a study."""
         page = chat_page(

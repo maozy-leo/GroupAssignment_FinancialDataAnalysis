@@ -29,16 +29,6 @@
     if (toggle.contains(event.target) || isOpen) {
       toggle.setAttribute("aria-expanded", String(!isOpen));
     }
-
-    const starter = event.target.closest("#chat-shell button[data-prompt]");
-    if (starter) {
-      const question = byId("chat-question");
-      window.dash_clientside.set_props("chat-question", { value: starter.dataset.prompt });
-      requestAnimationFrame(() => {
-        question.focus();
-        question.setSelectionRange(question.value.length, question.value.length);
-      });
-    }
   });
 
   document.addEventListener("keydown", (event) => {

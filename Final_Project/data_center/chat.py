@@ -25,11 +25,6 @@ if TYPE_CHECKING:
     from orchestration.chat import ChatService
 
 
-EXAMPLES = (
-    ("策略回测", "回测贵州茅台近三年的 20/120 双均线策略", "trend"),
-    ("策略比较", "比较 600519.SH 和 000858.SZ 近两年动量与双均线策略", "compare"),
-    ("因子研究", "研究 600519.SH、000858.SZ、600036.SH 近两年的低波动因子", "factor"),
-)
 NEW_CHAT = "?view=research"
 
 
@@ -179,21 +174,6 @@ def _welcome() -> html.Div:
     return html.Div([
         html.I(className="chat-glyph", **{"aria-hidden": "true"}),
         html.H2("想验证什么研究假设？"),
-        html.P("输入研究问题，或选择示例后修改标的、参数和区间。"),
-        html.Div([
-            html.Button(
-                [
-                    html.Span([
-                        html.I(className=f"chat-icon icon-{icon}", **{"aria-hidden": "true"}),
-                        html.Strong(title),
-                    ]),
-                    html.Span(prompt),
-                ],
-                title="填入问题",
-                **{"data-prompt": prompt},
-            )
-            for title, prompt, icon in EXAMPLES
-        ], className="chat-examples"),
     ], className="chat-welcome")
 
 
