@@ -249,9 +249,15 @@ def section_contract() -> None:
     funcs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
     check("contract: agents.analysis_agents.st_exit_study exists", hasattr(aa, "st_exit_study"),
           "module attribute")
-    check("contract: TOOL_REGISTRY contains callable st_exit_study and size=19",
-          TOOL_NAME in TOOL_REGISTRY and callable(TOOL_REGISTRY[TOOL_NAME]) and len(TOOL_REGISTRY) == 19,
-          f"registry_size={len(TOOL_REGISTRY)}; st_event_study={'st_event_study' in TOOL_REGISTRY}")
+    analysis_expected = {
+        "st_event_study", "st_exit_study",
+        "suspend_resume_study", "limit_up_study", "limit_down_study",
+        "extreme_up_study", "extreme_down_study",
+    }
+    check("contract: TOOL_REGISTRY contains callable st_exit_study and size=24; 5 extra Agents registered",
+          TOOL_NAME in TOOL_REGISTRY and callable(TOOL_REGISTRY[TOOL_NAME]) and len(TOOL_REGISTRY) == 24
+          and analysis_expected <= set(TOOL_REGISTRY),
+          f"registry_size={len(TOOL_REGISTRY)}; missing={sorted(analysis_expected - set(TOOL_REGISTRY))}")
     check("contract: from agents import st_exit_study is usable",
           callable(exported_st_exit_study), f"type={type(exported_st_exit_study).__name__}")
     decos = [ast.unparse(d) for d in funcs["st_exit_study"].decorator_list] if "st_exit_study" in funcs else []
@@ -1061,7 +1067,7 @@ def section_errors() -> None:
 # 7. docs
 # ===========================================================================
 def section_docs() -> None:
-    print("\n" + "=" * 76 + "\n6. TOOLS.md SYNC (analysis Agents=2, registry=19, st_exit_study)\n" + "=" * 76)
+    print("\n" + "=" * 76 + "\n6. TOOLS.md SYNC (analysis Agents=7, registry=24, st_exit_study)\n" + "=" * 76)
     text = TOOLS_MD.read_text(encoding="utf-8")
     sec36 = text.split("### 3.6", 1)[1].split("### 3.7", 1)[0] if "### 3.6" in text else ""
     sec35 = text.split("### 3.5", 1)[1].split("### 3.6", 1)[0] if "### 3.5" in text else ""
@@ -1077,8 +1083,8 @@ def section_docs() -> None:
           and "exit_results.json" in sec36
           and "matched_exit.csv" in sec36 and "不使用 matched_exit_st*" in sec36,
           "§3.6 status")
-    check("TOOLS §3.6: analysis Agent count 2 / registry 19 / default result headline values present",
-          "分析 Agent 已封装 2 个" in text and "TOOL_REGISTRY` 当前 19 项" in text
+    check("TOOLS §3.6: analysis Agent count 7 / registry 24 / default result headline values present",
+          "分析 Agent 已封装 7 个" in text and "TOOL_REGISTRY` 当前 24 项" in text
           and "+0.056717167" in sec36 and "+0.052010869" in sec36 and "117.580540" in sec36
           and "65.830158" in sec36 and "17,930" in sec36 and "229 / 586 / 224 / 815" in sec36,
           "counts/default values")
@@ -1086,8 +1092,8 @@ def section_docs() -> None:
           "已封装 `@tool`（t10）" in text and "t11 独立验收 PASS（54/54）" in text
           and "t12 修复 F1 文本" in text and "t10/t11/t12 已完成 `st_event_study`" in text,
           "st_event status")
-    check("TOOLS: M2/analysis status consistent (2 implemented, st_exit t17, baseline/ma/ml pending)",
-          "分析 Agent 已封装 2 个" in text
+    check("TOOLS: M2/analysis status consistent (7 E Agents implemented, st_exit t17, baseline/ma/ml pending)",
+          "分析 Agent 已封装 7 个" in text
           and "`baseline_market`/`ma_backtest`/`ml_predict` 仍待实现" in text
           and "M2 目前仅 `st_event_study`" not in text,
           "M2 status")

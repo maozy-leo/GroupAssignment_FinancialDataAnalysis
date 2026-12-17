@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """Self-check for Final_Project/agents/analysis_agents.py (st_exit_study, t17).
 
-Covers: contract/registry/docstring/signature (registry 19),
+Covers: contract/registry/docstring/signature (registry 24 = 17 data + 7 E Agents),
 default-parameter replication of e_analysis/results/exit_results.json (all 116 metrics,
 7 fields, universe 690), t16 risk/conclusion contract, equal weighting,
 custom windows (0,10) / (-5,20) vs exit_key_numbers.csv, include_did/include_volume
@@ -154,8 +154,13 @@ def test_contract_registry_docstring() -> str:
     expect(callable(fn), "TOOL_REGISTRY['st_exit_study'] 不可调用")
     expect(callable(exported_st_exit_study), "agents 未导出可调用的 st_exit_study")
     expect(callable(exported_st_event_study), "agents 未导出可调用的 st_event_study")
-    expect(len(TOOL_REGISTRY) == 19, f"TOOL_REGISTRY 应为 19（17 数据 + 2 分析 Agent），实际 {len(TOOL_REGISTRY)}")
-    expect("st_event_study" in TOOL_REGISTRY and "st_exit_study" in TOOL_REGISTRY, "分析 Agent 注册不全")
+    analysis_expected = {
+        "st_event_study", "st_exit_study",
+        "suspend_resume_study", "limit_up_study", "limit_down_study",
+        "extreme_up_study", "extreme_down_study",
+    }
+    expect(len(TOOL_REGISTRY) == 24, f"TOOL_REGISTRY 应为 24（17 数据 + 7 E 分析 Agent），实际 {len(TOOL_REGISTRY)}")
+    expect(analysis_expected <= set(TOOL_REGISTRY), f"分析 Agent 注册不全：{sorted(analysis_expected - set(TOOL_REGISTRY))}")
     doc = fn.__doc__ or ""
     for kw in ["Args:", "Returns:", "error", "ST 摘帽", "window", "weighting", "exit_results.json"]:
         expect(kw in doc, f"docstring 缺少 {kw!r}（课程格式：一句话+Args+Returns）")
@@ -182,8 +187,10 @@ def test_contract_registry_docstring() -> str:
     for name in ("st_event_study", "st_exit_study"):
         expect(any("tool" in d for d in decos.get(name, [])), f"{name} 未被 @tool 装饰：{decos.get(name)}")
     tools_md = (AGENTS_DIR / "TOOLS.md").read_text(encoding="utf-8")
-    expect("st_exit_study" in tools_md and "19" in tools_md, "TOOLS.md 未同步 st_exit_study / registry=19")
-    return f"registry=19 (st_event_study + st_exit_study); signature defaults OK; @tool OK; TOOLS mentions exit"
+    expect("st_exit_study" in tools_md and "24" in tools_md
+           and ("registry 仍为 24" in tools_md or "TOOL_REGISTRY` 当前 **24 项**" in tools_md),
+           "TOOLS.md 未同步 st_exit_study / registry=24")
+    return f"registry=24 (7 E Agents); signature defaults OK; @tool OK; TOOLS mentions exit"
 
 
 def test_default_replication() -> str:
@@ -461,8 +468,8 @@ def test_regression_st_event_study() -> str:
         expect(tok not in text, f"st_event_study 文本出现旧静态字面量：{tok!r}")
     expect("匹配样本内" in obj["conclusion"] and "不是总体 ATE" in obj["conclusion"]
            and "不主张无条件因果" in obj["conclusion"], "st_event_study conclusion 契约变化")
-    expect(len(TOOL_REGISTRY) == 19, f"registry 总数变化：{len(TOOL_REGISTRY)}")
-    return "st_event_study 默认数值/文本/7 字段未变（ATT -0.236957695864 等）；registry=19"
+    expect(len(TOOL_REGISTRY) == 24, f"registry 总数变化：{len(TOOL_REGISTRY)}")
+    return "st_event_study 默认数值/文本/7 字段未变（ATT -0.236957695864 等）；registry=24"
 
 
 # =============================================================================

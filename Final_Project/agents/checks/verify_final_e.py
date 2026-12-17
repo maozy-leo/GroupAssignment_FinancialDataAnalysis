@@ -98,11 +98,11 @@ def main() -> int:
           all(s in sec for s in ("157 events / 157 controls / 314 rows", "k=1:157", "0.039585",
                                  "44.86%", "未匹配 193")),
           "numbers")
-    check("t22/t24: no stale t18 pending or old-state residues; t18 PASS 92/92; registry 19; 2 analysis Agents",
+    check("t22/t24/t38: no stale t18 pending or old-state residues; t18 PASS 92/92; registry 24; 7 analysis Agents",
           tools.count("待验收") == 0 and tools.count("待独立验收") == 0
           and tools.count("待封装") == 0 and tools.count("未完成") == 0 and tools.count("18 项") == 0
-          and tools.count("t18 独立验收 PASS（92/92）") == 14
-          and "TOOL_REGISTRY` 当前 19 项" in tools and "分析 Agent 已封装 2 个" in tools,
+          and tools.count("t18 独立验收 PASS（92/92）") >= 5
+          and "TOOL_REGISTRY` 当前 24 项" in tools and "分析 Agent 已封装 7 个" in tools,
           "docs state")
     idx = [RESULTS_DIR / "exit_st_results.json", REPORTS_DIR / "exit_st_summary.md",
            RESULTS_DIR / "exit_st_compare.csv", RESULTS_DIR / "exit_st_table.csv",

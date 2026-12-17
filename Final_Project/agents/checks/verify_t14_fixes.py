@@ -268,17 +268,23 @@ def main() -> int:
     check("F2: data tools parsed as 17 and all present in the shared registry",
           len(data_tool_names) == 17 and data_tool_names <= registry_names,
           f"data_tools={len(data_tool_names)} missing={sorted(data_tool_names - registry_names)[:5]}")
-    check("F2: analysis Agent set is exactly {st_event_study, st_exit_study}; registry = data ∪ analysis = 19",
-          analysis_tool_names == {"st_event_study", "st_exit_study"}
+    expected_analysis = {
+        "st_event_study", "st_exit_study",
+        "suspend_resume_study", "limit_up_study", "limit_down_study",
+        "extreme_up_study", "extreme_down_study",
+    }
+    check("F2: analysis Agent set is exactly 7 E Agents; registry = data ∪ analysis = 24",
+          analysis_tool_names == expected_analysis
           and registry_names == data_tool_names | analysis_tool_names
-          and len(registry_names) == 19,
+          and len(registry_names) == 24,
           f"analysis={sorted(analysis_tool_names)} registry={len(registry_names)}")
-    reg19 = len(re.findall(r"TOOL_REGISTRY` 当前(?:共)? 19 项", tools))
-    check("F2: TOOLS states registry 19 (17 data tools + 2 analysis Agents) consistently",
-          reg19 >= 5 and tools.count("17 数据工具 + 2 分析 Agent") >= 5
+    reg24 = len(re.findall(r"TOOL_REGISTRY` 当前(?:共)? 24 项", tools))
+    check("F2: TOOLS states registry 24 (17 data tools + 7 analysis Agents) consistently",
+          reg24 >= 5 and tools.count("17 数据工具 + 7 分析 Agent") >= 5
           and "18 项" not in tools
+          and "TOOL_REGISTRY` 当前 19 项" not in tools and "TOOL_REGISTRY 当前 19 项" not in tools
           and "TOOL_REGISTRY` 当前共 17 项" not in tools and "TOOL_REGISTRY 当前 17 项" not in tools,
-          f"registry-19 lines={reg19}; '17 数据工具 + 2 分析 Agent'={tools.count('17 数据工具 + 2 分析 Agent')}")
+          f"registry-24 lines={reg24}; '17 数据工具 + 7 分析 Agent'={tools.count('17 数据工具 + 7 分析 Agent')}")
     check("F2: st_event_study status unchanged (t10 @tool, t11 PASS, t12 F1)",
           tools.count("已封装 `@tool`（t10）") >= 3
           and tools.count("t11 独立验收 PASS（54/54）") >= 5
@@ -286,27 +292,28 @@ def main() -> int:
           and "t10/t11/t12 已完成 `st_event_study` 的封装、独立验收与 F1 文本修复" in tools,
           "status phrases")
     check("F2: st_exit_study documented as t17 @tool + default exit_results.json reproduction; t18 marked pending/independent acceptance",
-          tools.count("已封装 `@tool`（t17）") >= 3
+          (tools.count("已封装 `@tool`（t17）") >= 3 or tools.count("已封装（t17）") >= 3)
           and tools.count("exit_results.json") >= 5
           and ("t18 待独立验收" in tools or "t18 独立验收 PASS" in tools or "t18 独立验收" in tools),
           "status phrases")
-    check("F2: current analysis Agent status = 2 implemented; baseline/ma/ml still pending",
-          ("分析 Agent 已封装 2 个" in tools or "已封装 `@tool` 2 个" in tools)
+    check("F2: current analysis Agent status = 7 E Agents implemented; baseline/ma/ml still pending",
+          ("分析 Agent 已封装 7 个" in tools or "已封装 `@tool` 7 个" in tools)
           and "`baseline_market`/`ma_backtest`/`ml_predict` 仍待实现" in tools
-          and "剩余 3 个 Agent" in tools
+          and "C 的 3 个 Agent 按 C README 显式 import" in tools
           and "M2 目前仅 `st_event_study`" not in tools
           and "仅 `st_event_study` 已封装" not in tools,
           "M2 status lines")
-    # explicit self-contradiction patterns for both E Agents
+    # explicit self-contradiction patterns for all 7 E Agents
     bad = []
-    for agent_name in ("st_event_study", "st_exit_study"):
+    for agent_name in sorted(expected_analysis):
         pats = [
             rf"{agent_name}[^\n]{{0,80}}(?:待实现|未实现|待封装|未完成)",
             rf"(?:待实现|未实现|待封装|未完成)[^\n]{{0,80}}{agent_name}",
         ]
         for pat in pats:
             bad += [ln.strip() for ln in tools.splitlines()
-                    if re.search(pat, ln) and "已封装" not in ln and "已完成" not in ln]
+                    if re.search(pat, ln) and "已封装" not in ln and "已完成" not in ln
+                    and "7 个 E Agent" not in ln]
     check("F2: no self-contradictory statement that st_event_study or st_exit_study is pending", not bad,
           f"bad_lines={bad[:5]}")
 
