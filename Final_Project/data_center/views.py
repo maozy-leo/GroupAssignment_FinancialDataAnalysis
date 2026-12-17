@@ -1,4 +1,4 @@
-"""Compose the three dashboard pages and their date-preserving navigation."""
+"""Compose the market pages and date-preserving dashboard navigation."""
 
 from __future__ import annotations
 
@@ -16,7 +16,12 @@ from . import charts
 from .heatmaps import market_maps
 from .market import MarketReader
 
-PAGES = {"market": "市场总览", "industry": "行业行情", "stock": "个股详情"}
+PAGES = {
+    "market": "市场总览",
+    "industry": "行业行情",
+    "stock": "个股详情",
+    "research": "智能研究",
+}
 PERIODS = {"60": "近 60 个交易日", "year": "近一年", "all": "全部历史"}
 BASIS = {"adjusted": "前复权", "raw": "未复权"}
 
@@ -344,6 +349,11 @@ def stock_page(reader: MarketReader, selection: Selection, params: dict[str, str
             BASIS,
             basis,
         ),
+        dcc.Link(
+            "带入智能研究 →",
+            href=page_url("research", selection.day, symbol) + "&start=" + selection.start,
+            className="rs-link",
+        ) if selected else None,
     ], className="controls")], {
         "item": selected, "period": selection.period, "basis": basis, "metric": metric,
     })

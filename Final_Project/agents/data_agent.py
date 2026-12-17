@@ -1,10 +1,6 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""Data tools (@tool) for the Final_Project E research workspace.
+"""Read-only compatibility tools for the project database.
 
-Implements the 17 tools specified in agents/TOOLS.md.  All tools are read-only,
-return JSON strings, and never call the network.  Large results are truncated
-and the full rows are written to Final_Project/agents/cache/*.csv.
+Large responses return a preview and an optional runtime/cache CSV reference.
 """
 from __future__ import annotations
 
@@ -15,43 +11,23 @@ import threading
 import time
 from datetime import date, datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
-from pathlib import Path
 from typing import Any
 
 import duckdb
 import numpy as np
 import pandas as pd
 
-try:  # package import
-    from .tool_runtime import (
-        CACHE_DIR,
-        PROJECT_ROOT,
-        TOOL_REGISTRY,
-        connection_scope,
-        df_records,
-        error_json,
-        json_safe,
-        get_connection,
-        resolve_db_path,
-        save_cache,
-        to_json,
-        tool,
-    )
-except ImportError:  # run as a plain script from the agents directory
-    from tool_runtime import (  # type: ignore
-        CACHE_DIR,
-        PROJECT_ROOT,
-        TOOL_REGISTRY,
-        connection_scope,
-        df_records,
-        error_json,
-        get_connection,
-        json_safe,
-        resolve_db_path,
-        save_cache,
-        to_json,
-        tool,
-    )
+from .tool_runtime import (
+    connection_scope,
+    df_records,
+    diagnostic_connection,
+    error_json,
+    json_safe,
+    resolve_db_path,
+    save_cache,
+    to_json,
+    tool,
+)
 
 
 SYMBOL_RE = re.compile(r"^\d{6}\.(SH|SZ|BJ)$")
@@ -442,7 +418,7 @@ def _st_events_all_df(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
 
 def _events_df(con: duckdb.DuckDBPyConnection, min_pre: int = 250,
                min_post: int = 60, require_tradable: bool = True) -> pd.DataFrame:
-    """Apply the t1 filters and return final events with EV ids."""
+    """Apply the requested observation and tradability filters to ST entries."""
     raw = _st_events_all_df(con)
     ev = raw[raw["n_pre"] >= min_pre]
     ev = ev[ev["n_post"] >= min_post]
@@ -519,8 +495,7 @@ def get_data_status() -> str:
                     "n_st_symbols": int(n_st_symbols),
                     "n_untradable_rows": int(n_untradable),
                 },
-                "note": "真实市场数据；本地只读缓存；无网络调用；当前库无 stock_names 表；"
-                f"当前库无 .BJ 数据；数据截止 {dmax.isoformat() if dmax else 'N/A'}。",
+                "note": f"本地数据库只读查询。行情截止 {dmax.isoformat() if dmax else 'N/A'}。",
             }
             return to_json(payload)
     except Exception as exc:  # noqa: BLE001
@@ -668,7 +643,10 @@ def query_sql(sql: str, max_rows: int = 100, timeout_seconds: int = 10) -> str:
         timed_out = False
         started = time.perf_counter()
         try:
-            con = get_connection()
+            con = diagnostic_connection()
+            statements = con.extract_statements(query)
+            if len(statements) != 1 or statements[0].type != duckdb.StatementType.SELECT:
+                raise ValueError("仅允许单条 SELECT 查询。")
             if hasattr(con, "interrupt"):
                 def _interrupt() -> None:
                     nonlocal timed_out
@@ -916,39 +894,41 @@ def load_returns(symbols: list[str] | str, start: str | None = None, end: str | 
 
 @tool
 def search_symbols(keyword: str, exchange: str | None = None, limit: int = 50) -> str:
-    """按代码片段检索股票（当前库无证券简称表，不支持按名称搜索）。
+    """按代码或最新证券简称检索行情库内的股票。
 
     Args:
-        keyword: 2-12 位代码片段（数字/字母/点），如 "600"、"300325"、"600519.SH"。
-        exchange: SH / SZ / BJ（可带点）；可选。
-        limit: 返回条数上限（1-200），默认 50。
+        keyword: 代码或简称的非空子串。
+        exchange: 可选的 SH、SZ 或 BJ 交易所后缀。
+        limit: 返回条数上限，范围 1 到 200。
+
     Returns:
-        JSON 字符串：matches（symbol/exchange/board/first_date/last_date/n_rows/
-        is_st_ever）/n_matches/n_matches_total/truncated/note；失败返回 {"error": "可读原因"}。
+        JSON 字符串，包含代码、简称、交易所、板块和覆盖区间等信息。
     """
     try:
         if not isinstance(keyword, str) or not keyword.strip():
-            raise ValueError("keyword 不能为空；当前库无 stock_names 表，只支持代码片段检索")
-        kw = keyword.strip()
-        if not re.match(r"^[0-9A-Za-z.]{2,12}$", kw):
-            raise ValueError(
-                "keyword 只能是 2-12 位代码片段（数字/字母/点）；当前库无 stock_names 表，"
-                "不支持中文简称或拼音搜索"
-            )
+            raise ValueError("keyword 应为非空代码或简称。")
+        kw = keyword.strip().upper()
         ex = _exchange_arg(exchange)
-        lim = _int_arg(limit, "limit", minimum=1, maximum=200)
+        lim = _int_arg(
+            limit,
+            "limit",
+            minimum=1,
+            maximum=200,
+        )
         with connection_scope() as con:
-            sql = (
-                "SELECT symbol, MIN(date) AS first_date, MAX(date) AS last_date, "
-                "COUNT(*) AS n_rows, MAX(CASE WHEN is_st THEN 1 ELSE 0 END) AS is_st_ever "
-                "FROM prices WHERE symbol LIKE '%' || ? || '%'"
-            )
-            params: list[Any] = [kw]
-            if ex is not None:
-                sql += " AND symbol LIKE ?"
-                params.append(f"%.{ex}")
-            sql += " GROUP BY symbol ORDER BY symbol"
-            all_df = con.execute(sql, params).df()
+            all_df = con.execute(
+                """
+                SELECT symbol, stock_name, min(date) AS first_date, max(date) AS last_date,
+                       count(*) AS n_rows, bool_or(is_st) AS is_st_ever
+                FROM prices LEFT JOIN stock_names USING (symbol)
+                WHERE (contains(symbol, $keyword) OR contains(upper(stock_name), $keyword))
+                  AND ($exchange IS NULL OR right(symbol, 2) = $exchange)
+                GROUP BY symbol, stock_name
+                ORDER BY (symbol = $keyword OR upper(stock_name) = $keyword) DESC NULLS LAST,
+                         symbol
+                """,
+                {"keyword": kw, "exchange": ex},
+            ).df()
             total = int(len(all_df))
             part = all_df.head(lim).copy()
             rows = []
@@ -957,6 +937,7 @@ def search_symbols(keyword: str, exchange: str | None = None, limit: int = 50) -
                 rows.append(
                     {
                         "symbol": sym,
+                        "name": rec["stock_name"],
                         "exchange": sym.rsplit(".", 1)[-1],
                         "board": _board_of(sym),
                         "first_date": rec["first_date"],
@@ -975,8 +956,7 @@ def search_symbols(keyword: str, exchange: str | None = None, limit: int = 50) -
                 "n_matches_total": total,
                 "truncated": bool(total > len(rows)),
                 "saved_to": None,
-                "note": "当前库无 stock_names 表，仅支持代码检索；名称/拼音搜索不可用；"
-                "搜索为代码子串匹配，按代码升序截断。",
+                "note": "简称为最近收录值，仅用于展示。按代码或简称子串检索，精确匹配优先。",
             }
             return to_json(payload)
     except Exception as exc:  # noqa: BLE001
@@ -1819,8 +1799,8 @@ def detect_events(types: list[str] | str | None = None, symbols: list[str] | str
                 "truncated": bool(truncated),
                 "saved_to": saved_to,
                 "note": (
-                    "事件按 symbol 的相邻观测判定；首条观测不产生转换事件。st_enter 无 t1 筛选时为 643 个"
-                    "原始转换（用 build_st_events 得 511）。limit_up/down 用未复权价、按板块+ST+日期规则"
+                    "事件按 symbol 的相邻观测判定，首条观测不产生转换事件。"
+                    "limit_up/down 用未复权价、按板块+ST+日期规则"
                     "及 adj_factor 还原前收盘；新股例外未自动识别。one_price_limit 要求 high=low=限价。"
                     "extreme_move 用可交易日 adj_close 收益；volume_spike 用前 volume_window 个可交易日均值。"
                 ),
@@ -2062,7 +2042,7 @@ def describe_universe(as_of: str, symbols: list[str] | None = None, industry: st
 @tool
 def build_st_events(min_pre: int = 250, min_post: int = 60,
                     require_tradable: bool = True, max_rows: int = 1000) -> str:
-    """按 t1 口径生成 ST 戴帽事件表（is_st false→true 首日）与筛选流程计数。
+    """生成 ST 戴帽事件表（is_st false→true 首日）与筛选流程计数。
 
     Args:
         min_pre: 事件日前最少日频观测数（>=0），默认 250。
@@ -2115,8 +2095,7 @@ def build_st_events(min_pre: int = 250, min_post: int = 60,
             note = (
                 "事件=按 symbol/date 排序 is_st false→true 的首日；首条记录 prev 为 NULL 不产生事件；"
                 "n_pre/n_post 包含 tradable=false 行；筛选顺序 pre→post→event-day tradable；"
-                "默认参数应复刻 t1 的 643→540→516→511 且行与 event_id 与 e_analysis/data/events.csv 一致；"
-                "不含 t2 的市值/换手缺失剔除；同一股票可多次事件。"
+                "未按市值、换手率缺失情况筛选。同一股票可多次发生事件。"
             )
             if len(ev) == 0:
                 note = "没有满足条件的事件（" + note + "）"
@@ -2247,7 +2226,7 @@ def get_forward_returns(symbols: list[str] | str, signal_date: str,
 
 
 def _load_events_input(events: Any) -> pd.DataFrame:
-    """Accept list/dict/JSON string/CSV path and return validated event rows."""
+    """Accept inline event records or their JSON encoding, never a file path."""
     if isinstance(events, str):
         s = events.strip()
         if not s:
@@ -2258,23 +2237,13 @@ def _load_events_input(events: Any) -> pd.DataFrame:
             except Exception as exc:  # noqa: BLE001
                 raise ValueError(f"events JSON 解析失败：{exc}") from exc
         else:
-            p = Path(s)
-            if not p.is_absolute():
-                p = PROJECT_ROOT / p
-            if not p.exists():
-                raise ValueError(f"events 文件不存在：{s}")
-            if p.suffix.lower() != ".csv":
-                raise ValueError("events 字符串需是 JSON 或 .csv 路径")
-            payload = pd.read_csv(p)
-            if not {"symbol", "event_date"}.issubset(set(payload.columns)):
-                raise ValueError("events CSV 至少需要 symbol、event_date 列")
-            payload = payload.to_dict(orient="records")
+            raise ValueError("events 仅支持内联 JSON 事件记录，不接受文件路径。")
     elif isinstance(events, dict):
         payload = [events]
     elif isinstance(events, (list, tuple)):
         payload = list(events)
     else:
-        raise ValueError("events 需要事件字典列表、JSON 字符串或 CSV 路径")
+        raise ValueError("events 应为事件字典列表或 JSON 字符串。")
     if isinstance(payload, dict):
         payload = [payload]
     if not isinstance(payload, list) or len(payload) == 0:
@@ -2303,12 +2272,12 @@ def _load_events_input(events: Any) -> pd.DataFrame:
 @tool
 def get_event_features(events: list[dict] | str, fields: list[str] | None = None,
                        max_rows: int = 200) -> str:
-    """对给定事件计算事件前特征（严格只用事件日 T 之前的数据，PIT）。
+    """按事件日前的日线计算特征，数据表未记录逐项发布时间。
 
     Args:
-        events: 事件列表、JSON 字符串或 CSV 路径（至少含 symbol,event_date；可含 event_id）。
+        events: 事件列表或 JSON 字符串（至少含 symbol,event_date，可含 event_id）。
         fields: log_mktcap, pe_ttm, pb_mrq, ret_60, vol_60, turnover_20 的子集；
-            默认全部 6 个（与 t2 一致）。
+            默认全部 6 个。
         max_rows: 返回 JSON 的最大行数（1-2000），默认 200；超出则截断并落 CSV。
     Returns:
         JSON 字符串：rows（event_id,symbol,event_date + 特征 + turnover_valid_days,
@@ -2395,8 +2364,8 @@ def get_event_features(events: list[dict] | str, fields: list[str] | None = None
                 "特征只用事件日 T 之前的数据（T-1 及之前）：log_mktcap=ln(T 前最近非缺失总市值)；"
                 "pe_ttm/pb_mrq=T 前最近非缺失（T-1 停牌时回溯到最后可交易日）；"
                 "ret_60=adj_close[T-1]/adj_close[T-61]-1；vol_60=[T-60,T-1] 60 个日收益样本标准差×sqrt(252)；"
-                "turnover_20=[T-20,T-1] 日均 amount/circulating_a_market_cap（停牌日 amount=0 记 0；"
-                "circ 缺失日忽略；无有效日则 null）；与 e_analysis/scripts/psm_match.py 口径一致。"
+                "turnover_20=[T-20,T-1] 日均 amount/circulating_a_market_cap。"
+                "停牌日 amount=0 记 0，流通市值缺失日忽略，无有效日则 null。"
             )
             if len(out) == 0:
                 note = "没有可返回的事件行（" + note + "）"

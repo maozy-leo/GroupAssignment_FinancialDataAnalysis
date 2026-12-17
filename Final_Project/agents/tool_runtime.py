@@ -1,21 +1,9 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""Runtime helpers for the Final_Project data tools.
-
-- DB path discovery: MARKET_DB > Final_Project/database/market.duckdb > workspace/market.duckdb
-- Short-lived read-only DuckDB connections
-- JSON-safe serialization (NaN/inf -> null, dates -> YYYY-MM-DD, numpy -> native)
-- Large-result CSV cache under Final_Project/agents/cache/
-- @tool compatibility layer and TOOL_REGISTRY
-
-Only writes under Final_Project/agents/cache/.
-"""
+"""Compatibility helpers for local data tools and disposable CSV previews."""
 from __future__ import annotations
 
 import hashlib
 import json
 import math
-import os
 from contextlib import contextmanager
 from datetime import date, datetime
 from decimal import Decimal
@@ -26,63 +14,68 @@ import duckdb
 import numpy as np
 import pandas as pd
 
-AGENTS_DIR = Path(__file__).resolve().parent
-PROJECT_ROOT = AGENTS_DIR.parent
-WORKSPACE_ROOT = PROJECT_ROOT.parents[1]
-CACHE_DIR = AGENTS_DIR / "cache"
-PROJECT_DB = PROJECT_ROOT / "database" / "market.duckdb"
-WORKSPACE_DB = WORKSPACE_ROOT / "market.duckdb"
+from financial_core.data import DATABASE, market_connection
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+CACHE_DIR = PROJECT_ROOT / "runtime" / "cache"
 
 # Public catalog: name -> underlying Python function (even if langchain wraps it).
 TOOL_REGISTRY: dict[str, Callable[..., str]] = {}
 
 
 # ---------------------------------------------------------------------------
-# DB discovery / connections
+# Read-only connections
 # ---------------------------------------------------------------------------
 def resolve_db_path() -> Path:
-    """Return the first existing DB path in the documented priority order.
-
-    Priority: environment variable MARKET_DB, then
-    Final_Project/database/market.duckdb, then <workspace>/market.duckdb.
-    """
-    env = os.environ.get("MARKET_DB")
-    if env:
-        # Explicit override: use it or fail loudly (do not silently ignore a bad override).
-        p = Path(env).expanduser()
-        if not p.exists():
-            raise FileNotFoundError(
-                f"环境变量 MARKET_DB 指向的数据库不存在：{p}。请修正 MARKET_DB 或取消该环境变量。"
-            )
-        return p
-    for p in (PROJECT_DB, WORKSPACE_DB):
-        if p.exists():
-            return p
-    raise FileNotFoundError(
-        "找不到 market.duckdb：已依次检查 MARKET_DB、"
-        f"{PROJECT_DB}、{WORKSPACE_DB}。请设置环境变量 MARKET_DB 或确认数据库文件存在。"
-    )
+    """Return the fixed project database path or fail when absent."""
+    if not DATABASE.is_file():
+        raise FileNotFoundError("缺少 Final_Project/database/market.duckdb。")
+    return DATABASE
 
 
 def get_connection(db_path: Path | str | None = None) -> duckdb.DuckDBPyConnection:
-    """Open a new read-only DuckDB connection."""
-    path = Path(db_path) if db_path is not None else resolve_db_path()
-    if not path.exists():
-        raise FileNotFoundError(f"找不到数据库：{path}")
-    return duckdb.connect(str(path), read_only=True)
+    """Open the fixed market source, rejecting external database overrides.
+
+    Args:
+        db_path: Legacy path parameter, accepted only for the project database.
+
+    Returns:
+        A short-lived, read-only DuckDB connection.
+    """
+    if db_path is not None and Path(db_path).resolve() != DATABASE:
+        raise ValueError("db_path 只允许项目内 database/market.duckdb。")
+    return market_connection()
+
+
+def diagnostic_connection() -> duckdb.DuckDBPyConnection:
+    """Make an isolated SQL session for the optional local diagnostic tool.
+
+    Returns:
+        A connection with only the project database attached read-only.
+        File, network, extension loading and Python replacement scans are off.
+    """
+    connection = duckdb.connect(":memory:")
+    try:
+        path = str(resolve_db_path()).replace("'", "''")
+        connection.execute(f"ATTACH '{path}' AS market (READ_ONLY)")
+        connection.execute("USE market")
+        connection.execute("SET python_enable_replacements = false")
+        connection.execute("SET autoinstall_known_extensions = false")
+        connection.execute("SET autoload_known_extensions = false")
+        connection.execute("SET enable_external_access = false")
+        connection.execute("SET lock_configuration = true")
+        return connection
+    except Exception:
+        connection.close()
+        raise
 
 
 @contextmanager
 def connection_scope(db_path: Path | str | None = None) -> Iterator[duckdb.DuckDBPyConnection]:
-    """Short-lived, read-only connection context manager."""
-    con = get_connection(db_path)
-    try:
-        yield con
-    finally:
-        try:
-            con.close()
-        except Exception:
-            pass
+    """Yield a local read-only connection and close it on exit."""
+    with get_connection(db_path) as connection:
+        yield connection
 
 
 # ---------------------------------------------------------------------------
@@ -158,7 +151,18 @@ def _params_hash(params: dict) -> str:
 
 
 def save_cache(df: pd.DataFrame, tool: str, params: dict) -> str:
-    """Write a full result to agents/cache/<tool>_<hash8>.csv; return relative path."""
+    """Write a disposable CSV only for a truncated legacy tool response.
+
+    Args:
+        df: Complete table with one row per result.
+        tool: Registered tool name.
+        params: Arguments included in the preview filename fingerprint.
+
+    Returns:
+        The CSV path relative to the project root.
+    """
+    if not tool.isidentifier():
+        raise ValueError("tool 应为合法的工具标识符。")
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     out = df.copy()
     for col in out.columns:
@@ -166,7 +170,12 @@ def save_cache(df: pd.DataFrame, tool: str, params: dict) -> str:
             out[col] = out[col].dt.strftime("%Y-%m-%d")
     filename = f"{tool}_{_params_hash(params)}.csv"
     path = CACHE_DIR / filename
-    out.to_csv(path, index=False, encoding="utf-8", lineterminator="\n")
+    out.to_csv(
+        path,
+        index=False,
+        encoding="utf-8",
+        lineterminator="\n",
+    )
     try:
         return path.relative_to(PROJECT_ROOT).as_posix()
     except ValueError:

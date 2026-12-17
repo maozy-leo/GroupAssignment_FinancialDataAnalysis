@@ -1,4 +1,4 @@
-"""Final_Project agents: data tools (@tool) and runtime helpers."""
+"""Compatibility API for the 17 database-backed research data tools."""
 from .tool_runtime import (  # noqa: F401
     CACHE_DIR,
     PROJECT_ROOT,
@@ -33,17 +33,13 @@ from .data_agent import (  # noqa: F401
     query_sql,
     search_symbols,
 )
-from . import analysis_agents  # noqa: F401
-from .analysis_agents import st_event_study, st_exit_study  # noqa: F401
 
 __all__ = [
     "TOOL_REGISTRY",
     "CACHE_DIR",
     "PROJECT_ROOT",
     "data_agent",
-    "analysis_agents",
-    "st_event_study",
-    "st_exit_study",
+    "call_tool",
     "get_data_status",
     "get_trading_calendar",
     "query_sql",

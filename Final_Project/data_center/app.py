@@ -14,6 +14,7 @@ from dash.development.base_component import Component
 from dash.exceptions import PreventUpdate
 
 from .heatmaps import register_maps
+from .research import register_research, research_page
 from .runtime import DATABASE, DataCenter, SyncInProgress
 from .views import (
     PAGES,
@@ -90,6 +91,11 @@ def render(
             if day not in days:
                 return [html.P(f"{day} 没有入库行情。"), dcc.Link("返回最近交易日", href=page_url(view, None))], nav, {}
 
+            if view == "research":
+                if center.database != DATABASE.resolve():
+                    return [html.P("智能研究仅支持项目 database 中的行情库。", className="empty")], nav, {}
+                return research_page(reader, days, params), nav, {}
+
             if view == "market":
                 page = market_page(reader, day, pinned)
             else:
@@ -143,6 +149,7 @@ def create_app(database: Path = DATABASE) -> Dash:
     )
     app.layout = layout()
     register_maps(app, center)
+    register_research(app, center)
 
     @app.callback(
         Output("screen", "children"),
