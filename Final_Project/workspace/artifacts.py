@@ -236,6 +236,33 @@ class ArtifactContext:
         return digest
 
 
+    def save_query_table(self, content: bytes) -> str:
+        """Store bounded Parquet bytes from the fixed SQL worker without type conversion.
+
+        Args:
+            content: Result of the trusted DuckDB writer. Never accept Python uploads.
+
+        Returns:
+            Verified table ID for the current study.
+        """
+        if not 8 <= len(content) <= 8 * 1024**2:
+            raise ValueError("SQL 结果文件为空或超过 8 MiB。")
+        digest = hashlib.sha256(content).hexdigest()
+        temporary = self.workspace.objects / f"{uuid4().hex}.part"
+        try:
+            temporary.write_bytes(content)
+            with duckdb.connect() as db:
+                table = db.read_parquet(str(temporary))
+                if len(table.columns) > 100 or table.count("*").fetchone()[0] > 100_000:
+                    raise ValueError("SQL 结果超过 100 列或 100000 行。")
+            self._publish(temporary, digest, "parquet")
+        finally:
+            temporary.unlink(missing_ok=True)
+
+        self.refs[digest] = {"id": digest, "type": "query_result", "format": "parquet"}
+        return digest
+
+
     def save_image(self, name: str, content: bytes) -> str:
         """Publish a PNG produced by a research tool.
 

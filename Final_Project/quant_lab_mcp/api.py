@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import json
 from typing import Annotated, Any
 
 from pydantic import Field, StringConstraints
 
+from execution.sandbox import Script
 from financial_core.data import MarketDataStore
 from research_tools import RESEARCH_REGISTRY, ToolResult
 from research_tools.contracts import StrictModel
 from research_tools.datasets import Preparation, Symbol
-from research_tools.registry import Identifier, ToolFailure
+from research_tools.registry import Identifier, Scalar, ToolFailure
 
+from .python_study import execute_python
+from .sql_study import execute_sql
 from .studies import Studies
 
 
@@ -70,6 +74,23 @@ class Run(StrictModel):
     study_id: StudyID | None = None
 
 
+class QuerySQL(StrictModel):
+    """Docker 只读 DuckDB 单条 SELECT，可用 WITH 和 ? 参数。表为 prices、fundamentals、stock_names，附带 study_id、artifact_id 可查询 input_table。返回结果表 artifact_id。"""
+
+    sql: Nonempty = Field(max_length=16000)
+    params: list[Scalar] = Field(default_factory=list, max_length=200)
+    study_id: StudyID | None = None
+    artifact_id: ArtifactID | None = None
+    preview_rows: int = Field(default=5, ge=0, le=20)
+
+
+class RunPython(Script):
+    """在无网 Docker 中分析本研究的一张表。source 定义 research(prices) 返回数值字典，可导出 CSV、PNG。tests 从 study 导入该函数，顶层执行小样本 assert。"""
+
+    study_id: StudyID
+    artifact_id: ArtifactID
+
+
 class Page(StrictModel):
     """按 study_id 和表 ID 分页读明细。默认 20 行，可限定列，next_offset 为空即结束。"""
 
@@ -110,6 +131,8 @@ COMMANDS: dict[str, type[StrictModel]] = {
     "list_tools": Catalog,
     "describe_tool": Description,
     "run_tool": Run,
+    "query_sql": QuerySQL,
+    "run_python": RunPython,
     "read_table": Page,
     "read_figure": Figure,
     "save_research": Save,
@@ -173,8 +196,43 @@ def _open(request: Open, studies: Studies) -> dict:
     return summary
 
 
+def _query(command: QuerySQL, studies: Studies) -> dict:
+    """Return a short optional preview while keeping the complete verified table.
+
+    Args:
+        command: Statement, bindings, study reference and preview size.
+        studies: Connection-local store.
+
+    Returns:
+        Successful SQL result and the handle used by read_table or run_python.
+    """
+    if command.artifact_id is not None and command.study_id is None:
+        raise ValueError("提供 artifact_id 时必须指定对应的 study_id。")
+    result = studies.run(
+        command.study_id,
+        "query_sql",
+        command.model_dump(exclude={"study_id", "preview_rows"}),
+        executor=execute_sql,
+    )
+    table_id = result.artifacts[0].id
+    response = _result(result)
+    response["artifact_id"] = table_id
+    if command.preview_rows:
+        page = studies.context(result.run_id).read_page(
+            table_id,
+            columns=None,
+            offset=0,
+            limit=command.preview_rows,
+        )
+        if len(json.dumps(page, ensure_ascii=False)) <= 12000:
+            response["preview"] = page
+        else:
+            response["warnings"].append("预览过大，请使用 read_table 指定列和行数。")
+    return response
+
+
 def execute(command: StrictModel, studies: Studies) -> dict | bytes:
-    """Route one validated input. No client-supplied code, paths or SQL are run.
+    """Route a validated operation, isolating both custom endpoints from run_tool.
 
     Args:
         command: Instance of an allowlisted command.
@@ -201,6 +259,16 @@ def execute(command: StrictModel, studies: Studies) -> dict | bytes:
             return manifest
         case Run():
             return _result(studies.run(command.study_id, command.tool, command.inputs))
+        case QuerySQL():
+            return _query(command, studies)
+        case RunPython():
+            result = studies.run(
+                command.study_id,
+                "run_python",
+                command.model_dump(exclude={"study_id"}),
+                executor=execute_python,
+            )
+            return _result(result)
         case Page():
             context = studies.context(command.study_id)
             return context.read_page(

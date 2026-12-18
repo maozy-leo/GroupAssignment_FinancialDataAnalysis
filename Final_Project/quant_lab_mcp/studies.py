@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import json
@@ -16,6 +17,9 @@ from research_tools import RESEARCH_REGISTRY, ToolRequest, ToolResult
 from research_tools.contracts import StrictModel
 from workspace import Workspace
 from workspace.artifacts import ArtifactContext, object_name
+
+
+Executor = Callable[[ToolRequest, ArtifactContext], ToolResult]
 
 
 class Report(StrictModel):
@@ -58,15 +62,20 @@ class Report(StrictModel):
                 f"```json\n{values}\n```\n\n</details>"
             )
             tables = []
+            scripts = []
             for artifact in result.artifacts:
                 filename = object_name(artifact.id, artifact.format)
                 link = f"[{artifact.type}](objects/{filename})"
                 if artifact.format == "png":
                     lines.append(f"!{link}")
+                elif artifact.format == "py":
+                    scripts.append(link)
                 else:
                     tables.append(link)
             if tables:
                 lines.append("明细表　" + " · ".join(tables))
+            if scripts:
+                lines.append("程序和测试　" + " · ".join(scripts))
 
         return "\n\n".join(lines) + "\n"
 
@@ -93,12 +102,18 @@ class Study:
         return ArtifactContext(Workspace(self.directory), grants)
 
 
-    def invoke(self, name: str, inputs: dict[str, JsonValue]) -> ToolResult:
-        """Run one registered tool with server-owned identity and validated inputs.
+    def invoke(
+        self,
+        name: str,
+        inputs: dict[str, JsonValue],
+        executor: Executor,
+    ) -> ToolResult:
+        """Run one step with a server-owned identity and validated inputs.
 
         Args:
             name: Registered L2 name.
             inputs: JSON parameters, including any earlier artifact references.
+            executor: Registry or explicitly selected custom operation.
 
         Returns:
             The original typed result, including structured L2 errors.
@@ -109,7 +124,7 @@ class Study:
             task_id=f"step_{len(self.calls) + 1}",
             inputs=inputs,
         )
-        result = RESEARCH_REGISTRY.invoke(request, self.context())
+        result = executor(request, self.context())
         if result.status == "success":
             self.calls.append(result)
         return result
@@ -129,13 +144,16 @@ class Studies:
         study_id: str | None,
         tool: str,
         inputs: dict[str, JsonValue],
+        *,
+        executor: Executor = RESEARCH_REGISTRY.invoke,
     ) -> ToolResult:
         """Continue an active study or allocate a fresh random ID on first success.
 
         Args:
             study_id: Current connection's ID, or None for a new study.
-            tool: L2 name.
+            tool: Registered tool or MCP operation name.
             inputs: Parameters validated by the registry.
+            executor: Trusted adapter chosen by the endpoint, never by the input name.
 
         Returns:
             Result whose run_id doubles as the study ID.
@@ -143,11 +161,11 @@ class Studies:
         if study_id is not None:
             if study_id not in self.active:
                 raise ValueError("研究未打开或已归档。新研究请省略 study_id。")
-            return self.active[study_id].invoke(tool, inputs)
+            return self.active[study_id].invoke(tool, inputs, executor)
 
         with TemporaryDirectory(dir=self.scratch) as attempt:
             study = Study(Path(attempt) / uuid4().hex)
-            result = study.invoke(tool, inputs)
+            result = study.invoke(tool, inputs, executor)
             if result.status == "success":
                 study.directory = study.directory.rename(self.scratch / result.run_id)
                 self.active[result.run_id] = study

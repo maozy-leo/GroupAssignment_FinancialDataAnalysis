@@ -44,7 +44,7 @@ python research.py --conversation CONVERSATION_ID --chat "把窗口改为 252 �
 
 ## 接入 Codex
 
-Codex 通过[本地 MCP 服务](quant_lab_mcp/)调用同一套 46 个工具，负责规划、解释和核对结果。服务用标准输入输出通信，由 Codex 启动，无需开放端口、运行网页或配置 DeepSeek。返回的指标、选读的行和图片会进入 Codex 对话。接口和调用示例见[工具协议](docs/工具协议.md#codex-接口)。
+Codex 通过[本地 MCP 服务](quant_lab_mcp/)调用同一套 46 个工具。已有工具无法覆盖研究问题时，可用 `query_sql` 做只读查询，再用 `run_python` 对结果表做自定义分析。服务由 Codex 通过标准输入输出启动，无需开放端口、运行网页或配置 DeepSeek。返回的指标、选读的行和图片会进入 Codex 对话。12 个接口和组合示例见[工具协议](docs/工具协议.md#codex-接口)。
 
 **1. 安装依赖。** 在 `Final_Project/` 下激活 Python 3.11 虚拟环境，运行以下命令。最后两行分别输出配置中需要的解释器路径和工作目录。
 
@@ -69,20 +69,23 @@ RESEARCH_OFFLINE = "1"
 MPLBACKEND = "Agg"
 ```
 
-**3. 安装 Skill。** 在 Codex 中发送以下指令，安装 [quant-lab-research](https://github.com/maozy-leo/codex-skills/tree/main/skills/quant-lab-research)。已安装时跳过。
+**3. 安装 Skill。** 在 Codex 中发送以下指令，安装 [quant-lab-research](https://github.com/maozy-leo/codex-skills/tree/main/skills/quant-lab-research)。已有安装请同步最新版本。
 
 ```text
 $skill-installer 请从 https://github.com/maozy-leo/codex-skills/tree/main/skills/quant-lab-research 安装 quant-lab-research
 ```
 
-**4. 验证。** 重启客户端，打开新对话。可在 MCP 设置中确认 `quant_lab` 已启用，或用 `codex mcp get quant_lab` 检查启动配置。先查目录和行情，再尝试完整研究。
+**4. 启用自定义计算（可选）。** `query_sql` 与 `run_python` 需要启动本机 Docker 并[构建研究镜像](#自定义计算)。升级旧版本时需重建镜像。已有 `quant_lab` 配置可以沿用。内置工具无需 Docker。
+
+**5. 验证。** 重启客户端，打开新对话。可在 MCP 设置中确认 `quant_lab` 已启用，或用 `codex mcp get quant_lab` 检查启动配置。前两个示例使用内置功能，最后一个同时验证 SQL 和 Python。
 
 ```text
 用 $quant-lab-research 列出时间序列工具，查询招商银行的本地行情覆盖日期。
 用 $quant-lab-research 研究招商银行 2021-01-01 至 2026-12-11 的收益与波动率。样本外从 2024-01-01 起，用 504 日滚动窗口比较 AR(5) 和零收益，再比较 GARCH、EWMA 与历史方差，核验后保存报告。
+用 $quant-lab-research 的 query_sql 计算招商银行 2025 年每个可交易日的复权开盘至收盘收益，用 run_python 统计严格上涨的比例。用含平盘的合成样本测试，再用 SQL 复核。
 ```
 
-如果能查工具却无法取数，检查 `database/market.duckdb` 是否位于 `cwd` 下。服务直接调用 L2，未经过网页工作流的 Reviewer。保存的报告、调用参数及证据位于 `runtime/mcp/<study_id>/`，与网页会话分开，本地归档不进入 Git。
+如果能查工具却无法取数，检查 `database/market.duckdb` 是否位于 `cwd` 下。MCP 研究由 Codex 负责复核，不经过网页工作流的 Reviewer 或 Verifier。保存的报告、调用参数及证据位于 `runtime/mcp/<study_id>/`，与网页会话分开，本地归档不进入 Git。
 
 ## 系统设计
 
@@ -95,6 +98,10 @@ flowchart TD
     Notebook[Python 或 Notebook] --> Registry
     Client[Codex 与研究 Skill] --> MCP[本地 MCP 服务]
     MCP --> Registry
+    MCP -->|query_sql| SQL[只读 DuckDB 快照]
+    MCP -->|run_python| Script[单表 Python 测试与计算]
+    SQL --> Evidence
+    Script --> Evidence
     Registry --> Core[金融计算库]
     Core --> DB[(只读行情库)]
     Registry --> Evidence[指标、表、图及来源]
@@ -116,7 +123,7 @@ flowchart TD
 | 研究编排 | [ChatService](orchestration/chat.py) · [调度器](orchestration/scheduler.py) | 网页用 `submit` 提交后台任务，命令行用 `run` 等待结果。两者共用计划、预算、审查和会话存储。 |
 | 证据存储 | [会话](workspace/conversations.py) · [文件](workspace/artifacts.py) | SQLite 记录任务、版本、参数、审查及报告。Parquet、PNG 等文件按 SHA-256 存放，读取时检查归属与内容。 |
 | 离线实验 | [Study](notebooks/offline.py) | 直接调用 L2。由研究者指定步骤、核验和展示结果。内存中的表和图只在当前实例有效，运行不会新增对话。 |
-| Codex | [接口](quant_lab_mcp/api.py) · [研究归档](quant_lab_mcp/studies.py) | 每项研究单独管理已授权的表和图。服务只接受已注册的工具名和受校验的参数。封存后可凭编号跨连接复查。 |
+| Codex | [接口](quant_lab_mcp/api.py) · [研究归档](quant_lab_mcp/studies.py) | 每项研究单独管理已授权的表和图。注册工具和两种自定义计算共用研究编号与证据存储。封存后可凭编号跨连接复查。 |
 
 ### 一次研究怎样执行
 
@@ -138,15 +145,18 @@ flowchart TD
 
 ### 自定义计算
 
-内置工具可在本机直接执行。仅在线研究需要自定义 Python 时，才需启动 Docker 并预先构建 [Worker](execution/Dockerfile)。修改计算库、工具或 Worker 后需重建镜像。
+网页工作流的自定义 Python 和 Codex 的 SQL、Python 接口共用[研究镜像](execution/Dockerfile)。启动本机 Docker，在 `Final_Project/` 运行以下命令。修改计算库、工具或容器代码后需重建镜像。
 
 ```bash
 docker build -f execution/Dockerfile -t financial-research-worker:1 .
 ```
 
-[Code](orchestration/coding.py) 编写 `research(prices)` 和检查脚本。[执行器](execution/sandbox.py) 在不同容器中先运行断言，再做正式计算。容器只读挂载程序、检查脚本和已授权的行情切片，禁用外部网络，限制为单核、1 GiB 内存，每次执行限时 45 秒。
+[执行器](execution/sandbox.py) 禁用容器外部网络，以非特权用户运行。根文件系统和输入挂载只读，工作区在内存中。每个容器限单核、1 GiB 内存、45 秒。Docker 不可用时停止自定义计算。
 
-[Verifier](orchestration/independent.py) 根据问题、方法和字段独立编程，无法读取原程序及其测量值。复算的指标名和整数必须一致，浮点值按相对容差 $10^{-7}$、绝对容差 $10^{-10}$ 比较。两个角色可能使用同一模型，方法偏差仍可能重复。实验代码需经人工审核才能注册为稳定工具。
+- **SQL**　[查询程序](execution/sql_worker.py) 只读打开行情库的临时快照，可同时使用当前研究的一张表。由 DuckDB 解析并检查语句和表名，禁用外部访问与扩展自动加载，仅向固定的临时位置导出结果。
+- **Python**　Codex 或网页的 [Code](orchestration/coding.py) 提供 `research(prices)` 和测试。只挂载程序、测试和一张授权表。先运行断言，再在新容器中执行正式计算。脚本看不到行情库和其他研究。Codex 可将 SQL 结果、冻结行情或上一步的明细直接交给脚本。
+
+网页工作流另由 [Verifier](orchestration/independent.py) 根据问题、方法和字段独立编程，无法读取原程序及其测量值。复算的指标名和整数必须一致，浮点值按相对容差 $10^{-7}$、绝对容差 $10^{-10}$ 比较。两个角色可能使用同一模型，方法偏差仍可能重复。实验代码需经人工审核才能注册为稳定工具。
 
 ## 研究案例
 

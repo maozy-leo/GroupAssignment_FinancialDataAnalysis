@@ -7,5 +7,6 @@
 !execution/
 !execution/__init__.py
 !execution/container_worker.py
+!execution/sql_worker.py
 **/__pycache__
 **/*.pyc

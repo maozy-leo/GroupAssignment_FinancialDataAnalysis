@@ -115,6 +115,11 @@ def main() -> None:
         None. Prints a JSON envelope containing exit status, log and files.
     """
     stage = sys.argv[1]
+    if stage == "sql":
+        from execution.sql_worker import main as run_query
+
+        run_query()
+        return
     if stage == "checks":
         _run_checks(int(sys.argv[2]))
         return
