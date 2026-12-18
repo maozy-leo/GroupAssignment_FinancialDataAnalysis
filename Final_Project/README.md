@@ -153,7 +153,7 @@ docker build -f execution/Dockerfile -t financial-research-worker:1 .
 
 [执行器](execution/sandbox.py) 禁用容器外部网络，以非特权用户运行。根文件系统和输入挂载只读，工作区在内存中。每个容器限单核、1 GiB 内存、45 秒。Docker 不可用时停止自定义计算。
 
-- **SQL**　[查询程序](execution/sql_worker.py) 只读打开行情库的临时快照，可同时使用当前研究的一张表。由 DuckDB 解析并检查语句和表名，禁用外部访问与扩展自动加载，仅向固定的临时位置导出结果。
+- **SQL**　[查询程序](execution/sql_worker.py) 只读打开行情库的临时快照，可同时联查当前研究的 1 至 8 张授权表，例如将预测、训练折和实际价格对齐。由 DuckDB 解析并检查语句和表名，禁用外部访问与扩展自动加载，仅向固定的临时位置导出结果。
 - **Python**　Codex 或网页的 [Code](orchestration/coding.py) 提供 `research(prices)` 和测试。只挂载程序、测试和一张授权表。先运行断言，再在新容器中执行正式计算。脚本看不到行情库和其他研究。Codex 可将 SQL 结果、冻结行情或上一步的明细直接交给脚本。
 
 网页工作流另由 [Verifier](orchestration/independent.py) 根据问题、方法和字段独立编程，无法读取原程序及其测量值。复算的指标名和整数必须一致，浮点值按相对容差 $10^{-7}$、绝对容差 $10^{-10}$ 比较。两个角色可能使用同一模型，方法偏差仍可能重复。实验代码需经人工审核才能注册为稳定工具。

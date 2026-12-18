@@ -1,4 +1,4 @@
-"""Bind optional study evidence to the isolated read-only DuckDB worker."""
+"""Bind ordered study tables to an isolated read-only DuckDB worker."""
 
 from subprocess import TimeoutExpired
 
@@ -8,23 +8,41 @@ from research_tools import Artifact, ToolRequest, ToolResult
 from workspace.artifacts import ArtifactContext
 
 
+def _snapshots(request: ToolRequest, context: ArtifactContext) -> bytes | list[bytes] | None:
+    """Validate all grants before loading any Parquet inputs.
+
+    Args:
+        request: SQL request with a single handle or an ordered list of handles.
+        context: The current study's verified artifact store.
+
+    Returns:
+        Single input bytes, multiple ordered inputs or None for a standalone query.
+    """
+    single = request.inputs.get("artifact_id")
+    handles = [single] if single else request.inputs.get("artifact_ids")
+    if not handles:
+        return None
+    for index, handle in enumerate(handles, start=1):
+        if context.refs.get(handle, {}).get("format") != "parquet":
+            name = "artifact_id" if single else f"input_{index}"
+            raise ValueError(f"{name} 必须引用本研究已授权的 Parquet 表。")
+
+    contents = [context.read_file(handle)[0] for handle in handles]
+    return contents[0] if single else contents
+
+
 def execute_sql(request: ToolRequest, context: ArtifactContext) -> ToolResult:
     """Freeze a complete SELECT result with provenance and a scoped reference.
 
     Args:
-        request: Validated statement, scalar parameters and optional artifact ID.
+        request: Validated statement, scalar parameters and optional artifact IDs.
         context: Current study's authorized tables and content-addressed storage.
 
     Returns:
         Table dimensions, column names and the query_result reference.
     """
     inputs = request.inputs
-    artifact_id = inputs.get("artifact_id")
-    snapshot = None
-    if artifact_id is not None:
-        if context.refs.get(artifact_id, {}).get("format") != "parquet":
-            raise ValueError("artifact_id 必须引用本研究已授权的表。")
-        snapshot, _ = context.read_file(artifact_id)
+    snapshot = _snapshots(request, context)
 
     if not DATABASE.is_file():
         raise ValueError("缺少只读行情库 database/market.duckdb。")

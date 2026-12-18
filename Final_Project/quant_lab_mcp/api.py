@@ -8,6 +8,7 @@ from typing import Annotated, Any
 from pydantic import Field, StringConstraints
 
 from execution.sandbox import Script
+from execution.sql_worker import MAX_INPUT_TABLES
 from financial_core.data import MarketDataStore
 from research_tools import RESEARCH_REGISTRY, ToolResult
 from research_tools.contracts import StrictModel
@@ -75,12 +76,21 @@ class Run(StrictModel):
 
 
 class QuerySQL(StrictModel):
-    """Docker 只读 DuckDB 单条 SELECT，可用 WITH 和 ? 参数。表为 prices、fundamentals、stock_names，附带 study_id、artifact_id 可查询 input_table。返回结果表 artifact_id。"""
+    """只读 DuckDB SELECT，支持 WITH 和 ? 参数。可查 prices、fundamentals、stock_names。
+
+    在同一 study_id 下用 artifact_id 绑定 input_table，或用 artifact_ids 按顺序绑定
+    input_1、input_2 等多张表。两者互斥。返回结果表 artifact_id。
+    """
 
     sql: Nonempty = Field(max_length=16000)
     params: list[Scalar] = Field(default_factory=list, max_length=200)
     study_id: StudyID | None = None
     artifact_id: ArtifactID | None = None
+    artifact_ids: list[ArtifactID] | None = Field(
+        default=None,
+        min_length=2,
+        max_length=MAX_INPUT_TABLES,
+    )
     preview_rows: int = Field(default=5, ge=0, le=20)
 
 
@@ -206,12 +216,14 @@ def _query(command: QuerySQL, studies: Studies) -> dict:
     Returns:
         Successful SQL result and the handle used by read_table or run_python.
     """
-    if command.artifact_id is not None and command.study_id is None:
-        raise ValueError("提供 artifact_id 时必须指定对应的 study_id。")
+    if command.artifact_id and command.artifact_ids:
+        raise ValueError("单表用 artifact_id，多表用 artifact_ids，不能同时提供。")
+    if (command.artifact_id or command.artifact_ids) and command.study_id is None:
+        raise ValueError("引用研究表时必须指定对应的 study_id。")
     result = studies.run(
         command.study_id,
         "query_sql",
-        command.model_dump(exclude={"study_id", "preview_rows"}),
+        command.model_dump(exclude={"study_id", "preview_rows"}, exclude_none=True),
         executor=execute_sql,
     )
     table_id = result.artifacts[0].id

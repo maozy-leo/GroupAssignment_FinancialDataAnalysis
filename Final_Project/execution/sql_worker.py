@@ -13,6 +13,7 @@ MAX_ROWS = 100_000
 MAX_COLUMNS = 100
 MAX_BYTES = 8 * 1024**2
 MAX_ROW_TEXT = 16 * 1024
+MAX_INPUT_TABLES = 8
 MARKET_TABLES = {"prices", "fundamentals", "stock_names"}
 TABLE_NODES = {"BASE_TABLE", "EMPTY", "JOIN", "SUBQUERY", "EXPRESSION_LIST"}
 SCALAR_TYPES = {
@@ -47,9 +48,9 @@ def _check_tree(node: object, tables: set[str]) -> None:
         name = node["table_name"].casefold()
         schema = node["schema_name"].casefold()
         if node["catalog_name"] or schema not in {"", "main"} or name not in tables:
-            raise ValueError("表名不在允许范围内，请使用 prices、fundamentals、stock_names 或已绑定的 input_table。")
+            raise ValueError("表名不在允许范围内，请使用行情表或已绑定的 input_table、input_1 等。")
         if schema and name not in MARKET_TABLES:
-            raise ValueError("CTE 和 input_table 请使用不带 schema 的表名。")
+            raise ValueError("CTE 和研究结果表请使用不带 schema 的表名。")
     if kind == "RECURSIVE_CTE_NODE":
         raise ValueError("不支持递归 CTE。")
 
@@ -119,6 +120,28 @@ def _read_output(db: duckdb.DuckDBPyConnection) -> bytes:
     return OUTPUT.read_bytes()
 
 
+def _bind_inputs(db: duckdb.DuckDBPyConnection) -> set[str]:
+    """Bind verified files under server-owned table names before locking the reader.
+
+    Args:
+        db: Worker connection with access to the private input mount.
+
+    Returns:
+        Names of the available study tables, in addition to the market tables.
+    """
+    tables: set[str] = set()
+    for index in range(MAX_INPUT_TABLES + 1):
+        filename = "snapshot.parquet" if index == 0 else f"snapshot_{index}.parquet"
+        path = Path("/input") / filename
+        if not path.is_file():
+            continue
+
+        name = "input_table" if index == 0 else f"input_{index}"
+        db.execute(f"CREATE TEMP TABLE {name} AS FROM read_parquet(?)", [str(path)])
+        tables.add(name)
+    return tables
+
+
 def _query(sql: str, params: list[int | float | str | bool | None]) -> bytes:
     """Materialize a bounded query while retaining native column types.
 
@@ -140,11 +163,7 @@ def _query(sql: str, params: list[int | float | str | bool | None]) -> bytes:
         "allow_persistent_secrets": "false",
     }
     with duckdb.connect(MARKET, read_only=True, config=config) as db:
-        tables = MARKET_TABLES.copy()
-        snapshot = Path("/input/snapshot.parquet")
-        if snapshot.is_file():
-            db.execute("CREATE TEMP TABLE input_table AS FROM read_parquet(?)", [str(snapshot)])
-            tables.add("input_table")
+        tables = MARKET_TABLES | _bind_inputs(db)
 
         # No user SQL is parsed before locking the connection. The only file
         # exception is the fixed output inside this container's disposable tmpfs.
