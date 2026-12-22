@@ -1,0 +1,11 @@
+case_id,query,expected_topic,expected_agents,must_have_keys,expected_range,pass_criteria,mode
+E01,贵州茅台（600519.SH）2021-01-01 至 2025-12-31，样本外从 2024-01-02 开始。用 504 日滚动窗口检验 AR(5) 预测次日对数收益的 RMSE 能否低于零收益基准。,D,prepare_dataset|forecast_ar,oos_days|zero_rmse|ar_rmse|ar_oos_r2,RMSE>=0,模型参与且两组预测日期一致，逐日残差复算一致,online
+E02,2022-01-01 至 2025-12-31，全市场 ST 戴帽后表现是否弱于同行业？以同行业非 ST 股票为基准，考察含事件日的 0 至 20 日累计异常收益。,E,event_study,n_events|n_candidates|n_symbols|mean_car|median_car|event_day_ar,0<n_events<=n_candidates,每起事件有21日有效对照且CAR可复算，核对事件与股票口径,online
+E03,请回测贵州茅台（600519.SH）2024-01-01 至 2025-12-31 的 20/60 双均线策略，对比买入持有，并检验交易成本加倍的影响。,C,backtest_strategy|transaction_cost_test,total_return|benchmark_return|max_drawdown|sharpe|calmar|turnover_total,-1<=max_drawdown<=0,从持仓和交易成本复算费后指标，检查费率情景,offline
+E04,招商银行 600036.SH，2021-01-01 至 2025-12-31，用量价特征和逻辑回归预测未来 5 日涨跌，做时序交叉验证，和多数类基准比较。,C,train_predictor|evaluate_predictor,auc|f1|accuracy|baseline_accuracy|n_folds,0<=AUC及F1<=1,训练标签在测试前兑现且预测明细重算一致,offline
+E05,只用 quant_lab MCP，不读文件、不存档。冻结 600036.SH、601318.SH、600519.SH、600900.SH 的 2022-01-01 至 2025-12-31 行情，预热 1 日。用 rolling_allocation 从 2024-01-02 样本外滚动配置，回看 252 日，每 21 日调仓，单股上限 40%，前两只合计上限 45%。仅改变单边费用 10 和 30 bp，用 comparison 表复核并用简表比较三种组合的费后累计收益、年化波动和换手。哪种对成本最敏感？结果控制在 250 字内。,B,prepare_dataset|rolling_allocation|read_table,oos_days|n_rebalances|mean_variance_total_return|min_variance_total_return|equal_weight_total_return,两档各3组且日期相同,两档复用冻结样本且六个累计收益与对照表一致，注明等权约束例外,codex
+E06,只用 quant_lab MCP，不读文件、不存档。招商银行 600036.SH，2021-01-01 至 2025-12-31，预热 300 日。用 tree_probability_calibration 检验随机森林预测未来 5 日涨跌，每折留 100 个标签校准，种子 42。核对时间折，简表对比 raw、calibrated、full 的 Brier 与 AUC，区分留样代价和校准效果。结论和表格共 250 字以内。,C,prepare_dataset|tree_probability_calibration|read_table,raw_brier|calibrated_brier|full_brier|raw_auc|calibrated_auc|full_auc,0<=Brier及AUC<=1,三组评分与明细一致，校准标签兑现早于测试起点，报告实际预热长度,codex
+E07,分析 600036.SH 在 2024-01-01 至 2025-12-31 的历史表现,baseline,analyze_stock,n_days|total_return|ann_vol|max_drawdown,ann_vol>=0且max_drawdown<=0,输出净值图并从日收益复算收益、波动和回撤,offline
+E08,"",invalid,无,chat-error,输入长度=0,提示输入范围且不创建会话,offline
+E09,分析 600519.SH 在 2025-12-31 至 2025-01-01 的历史表现,invalid,参数校验,status|content,start>end,提示起止日顺序错误且不生成报告,offline
+E10,分析 699999.SH 在 2024-01-01 至 2025-12-31 的历史表现,invalid,prepare_dataset,status|content,评分期行情行数=0,提示无行情代码且不生成报告,offline
