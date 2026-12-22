@@ -1,0 +1,12 @@
+**
+!requirements.txt
+!financial_core/
+!financial_core/*.py
+!research_tools/
+!research_tools/*.py
+!execution/
+!execution/__init__.py
+!execution/container_worker.py
+!execution/sql_worker.py
+**/__pycache__
+**/*.pyc

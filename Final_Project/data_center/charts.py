@@ -144,23 +144,22 @@ def industry_trend(history: pd.DataFrame) -> dcc.Graph:
 
 def candlesticks(
     history: pd.DataFrame,
+    visible: pd.DataFrame,
     adjusted: bool,
-    start: str | None = None,
 ) -> dcc.Graph:
     """Draw OHLC, switchable simple moving averages and daily share volume.
 
     Args:
         history: Ascending security sessions through the selected end date,
             including pre-window observations for the rolling calculation.
+        visible: Selected sessions with their original history index for MA alignment.
         adjusted: Use stored adjusted prices when true.
-        start: Inclusive ISO date for the visible chart, or None to display all rows.
 
     Returns:
         Red-up and green-down candlesticks with volume measured in ten thousand shares.
     """
-    visible = history if start is None else history.loc[history.date >= start]
     days = visible.date.dt.strftime("%Y-%m-%d").tolist()
-    bars = visible.loc[:, ["tradable", "volume"]].copy()
+    bars = visible[["volume"]].copy()
     prefix = "adj_" if adjusted else ""
     for field in ("open", "high", "low", "close"):
         bars[field] = visible[prefix + field].where(visible.tradable)

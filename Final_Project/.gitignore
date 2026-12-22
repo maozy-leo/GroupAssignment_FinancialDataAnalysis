@@ -1,0 +1,5 @@
+/runtime/
+/recordings/
+.env
+__pycache__/
+*.py[cod]

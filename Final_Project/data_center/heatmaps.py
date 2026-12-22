@@ -9,11 +9,13 @@ import pandas as pd
 import plotly.graph_objects as go
 from dash import Dash, Input, Output, dcc, html
 from dash.development.base_component import Component
+from plotly.colors import sample_colorscale
 
 from .market import STOCK_MAP_LIMIT
 from .runtime import DataCenter, SyncInProgress
 
 SCALE = ["#176553", "#66a793", "#e2e5df", "#d88879", "#ad393e"]
+RETURN_LIMIT = 0.05
 ORDER_LABELS = {"amount": "成交额从高到低", "gainers": "涨幅优先", "losers": "跌幅优先"}
 # Keep the full classification in hover text and in the stable click target.
 INDUSTRY_LABELS = {
@@ -71,8 +73,12 @@ def treemap(rows: pd.DataFrame, key: str) -> Component:
     shares = cells.amount / cells.amount.sum()
     texts = [
         escape(label) + (f"<br>{change:+.1%}" if share >= 0.008 else "")
+        if share >= 0.003 else ""
         for label, change, share in zip(labels, cells.change, shares)
     ]
+    # A numeric Plotly colorscale overrides root_color with a dark parent
+    # tile. Sample that same fixed scale once so gutters match the panel.
+    normalized = ((cells.change / RETURN_LIMIT + 1) / 2).clip(0, 1)
     figure = go.Figure(go.Treemap(
         ids=cells[key].tolist(),
         labels=list(titles),
@@ -88,15 +94,19 @@ def treemap(rows: pd.DataFrame, key: str) -> Component:
             "<br>成交额 %{value:,.2f} 亿元<extra></extra>"
         ),
         marker=dict(
-            colors=cells.change.tolist(),
-            colorscale=SCALE,
-            cmin=-0.05,
-            cmax=0.05,
+            colors=sample_colorscale(SCALE, normalized.tolist()),
+            pad=dict(
+                t=0,
+                l=0,
+                r=0,
+                b=0,
+            ),
+            cornerradius=4,
             line=dict(color="white", width=1),
         ),
-        tiling_pad=0.8,
+        tiling_pad=1.5,
         pathbar_visible=False,
-        root_color="rgba(0,0,0,0)",
+        root_color="white",
     ))
     figure.update_layout(
         margin=dict(
@@ -105,7 +115,8 @@ def treemap(rows: pd.DataFrame, key: str) -> Component:
             b=0,
             l=0,
         ),
-        font=dict(family="Inter, PingFang SC, sans-serif", size=17),
+        font=dict(family="Inter, PingFang SC, sans-serif", size=16, color="#1a3441"),
+        hoverlabel=dict(bgcolor="#102b3b", font_color="white"),
     )
     return dcc.Graph(
         id=f"map-{key}",

@@ -210,17 +210,11 @@ class MarketReader:
         ).fetchall()
         return {symbol: f"{name} · {symbol}" if name else symbol for symbol, name in rows}
 
-    def stock(
-        self,
-        symbol: str,
-        start: str | None,
-        end: str,
-    ) -> pd.DataFrame:
-        """Join stock bars and dated fundamentals, retaining suspensions and nulls.
+    def stock(self, symbol: str, end: str) -> pd.DataFrame:
+        """Read all bars through the selected date to warm up moving averages.
 
         Args:
             symbol: Exchange-suffixed stock code.
-            start: First ISO date, or None for the full history through end.
             end: Last ISO date to display.
 
         Returns:
@@ -234,7 +228,7 @@ class MarketReader:
             )
             SELECT h.*, f.* EXCLUDE (date, symbol), {RETURN_SQL} AS change
             FROM history h LEFT JOIN fundamentals f USING (date, symbol)
-            WHERE date >= coalesce(CAST($start AS DATE), DATE '-infinity') ORDER BY date
+            ORDER BY date
             """,
-            {"symbol": symbol, "start": start, "end": end},
+            {"symbol": symbol, "end": end},
         ).df()
