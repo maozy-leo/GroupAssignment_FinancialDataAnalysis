@@ -4,7 +4,7 @@
 
 | 项目 | 研究内容 | 成果与复现 |
 |---|---|---|
-| [Final Project · quant lab](Final_Project/) | 用 A 股日线和基本面研究策略、预测、事件与资产配置 | [项目报告](Final_Project/项目报告.md) · [运行指南](Final_Project/README.md) · [录屏](Final_Project/demo/) · [评估](Final_Project/eval/eval_report.md) |
+| [Final Project · quant lab](Final_Project/) | 沪深 A 股量化策略回测、机器学习预测与事件研究 | [项目报告](Final_Project/项目报告.md) · [行情库下载](#行情数据库下载) · [运行指南](Final_Project/README.md) · [录屏与截图](Final_Project/demo/) · [评估](Final_Project/README.md#评估与复现) |
 | [Assignment 1](Assignment1/) | 权益市场、固定收益与股债配置 | [项目报告](Assignment1/output/项目报告.md) · [交互展示](Assignment1/output/项目展示.html) · [复现说明](Assignment1/README.md) |
 
 ## 小组成员
@@ -16,14 +16,31 @@
 
 ## 期末项目 · quant lab
 
-先看[在线事件研究](Final_Project/demo/online-st.mp4)、[离线策略回测](Final_Project/demo/offline-ma.mp4)或 [Codex 组合分析](Final_Project/demo/codex-roll.mp4)。观看视频无需配置环境。
+**quant lab** 是面向沪深 A 股的金融数据分析与多智能体研究平台。用户用自然语言提问后，八个角色协作拆解问题，从七类共 46 个研究工具中选择合适的工具，复核结果并生成图文报告。
 
-本机运行时，先按[运行指南](Final_Project/README.md)安装期末项目依赖并准备 `Final_Project/database/market.duckdb`。该历史库单独提供。激活对应环境后，从仓库根目录执行以下命令即可打开[离线看板](http://127.0.0.1:8050/?view=research)。
+项目主攻量化策略回测与机器学习预测（选题 C），以及事件研究、倾向得分匹配与双重差分（选题 E）。扩展分析包括约束组合优化与滚动配置（B）、时间序列诊断与波动率预测（D）。
+
+无需安装即可观看[离线双均线回测](Final_Project/demo/offline-ma.mp4)、[在线 ST 戴帽事件研究](Final_Project/demo/online-st.mp4)和 [Codex 滚动配置](Final_Project/demo/codex-roll.mp4)，或查看[全部 6 段录屏和 5 张看板截图](Final_Project/README.md#演示与截图)。
+
+### 行情数据库下载
+
+**[从北京大学网盘下载 market.duckdb](https://disk.pku.edu.cn/link/AA8AA80D2429644532A1E7D23BFB5BB84A)** · 取件码 `ppaF` · 链接有效期至 `2027-01-21 22:45`
+
+克隆仓库或下载 ZIP 后，将文件放到 `Final_Project/database/market.duckdb`。这份快照覆盖 2020-01-02 至 2026-12-21 的 1,689 个交易日、5,455 只沪深 A 股。复现报告时可直接使用，无需同步。Assignment 1 使用仓库自带的另一份数据库。
+
+### 离线启动
+
+macOS 或 Linux 用户可在仓库根目录执行以下命令。离线模式无需 API 密钥或 Docker。Windows PowerShell、DeepSeek 在线模式及 Codex MCP 的配置见[运行指南](Final_Project/README.md)。
 
 ```bash
 cd Final_Project
+python3.11 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
 RESEARCH_OFFLINE=1 python -m data_center.app
 ```
+
+启动后打开[市场总览](http://127.0.0.1:8050/)查看行业热力图，或进入[智能研究](http://127.0.0.1:8050/?view=research)运行回测。[项目报告](Final_Project/项目报告.md)第六章记录了 13 条离线用例和 80 项数字核验，复现方法见[评估与复现](Final_Project/README.md#评估与复现)。
 
 ## 仓库结构
 
@@ -31,13 +48,14 @@ RESEARCH_OFFLINE=1 python -m data_center.app
 GroupAssignment_FinancialDataAnalysis/
 ├── Final_Project/
 │   ├── data_center/                 # Dash 看板与同步
-│   ├── database/                    # 本机行情库
+│   ├── database/                    # 单独下载的 market.duckdb
 │   ├── financial_core/              # 金融计算
 │   ├── research_tools/              # 工具注册与校验
 │   ├── orchestration/               # 多 Agent 编排
 │   ├── quant_lab_mcp/               # Codex 接口
-│   ├── demo/                        # 操作录屏
-│   ├── eval/                        # 测试用例与评估
+│   ├── demo/                        # 6 段操作录屏与 5 张看板截图
+│   ├── eval/                        # main 分支的 10 条实测用例与评估
+│   ├── docs/                        # 工具清单、工具协议与数据协议
 │   ├── 项目报告.md
 │   └── README.md
 ├── Assignment1/
