@@ -1,0 +1,1110 @@
+{
+  "generated_at": "2026-12-21T19:17:20",
+  "mode": "离线无 Key 降级模式（RESEARCH_OFFLINE=1）",
+  "outcomes": [
+    {
+      "case_id": "E01",
+      "expected_topic": "基线",
+      "query": "600519.SH，2024-01-01 至 2025-12-31，分析个股历史走势与整体表现。",
+      "is_error_case": false,
+      "status": "succeeded",
+      "planner_mode": "本地规划",
+      "elapsed_sec": 0.98,
+      "expected_agents": [
+        "prepare_dataset",
+        "analyze_stock"
+      ],
+      "actual_tools": [
+        "prepare_dataset",
+        "inspect_dataset",
+        "analyze_stock"
+      ],
+      "routing_passed": true,
+      "missing_keys": [],
+      "non_finite_keys": [],
+      "range_violations": [],
+      "metrics_passed": true,
+      "numbers_checked": 5,
+      "numbers_matched": 5,
+      "number_fidelity": 1.0,
+      "local_review_count": 3,
+      "case_passed": true,
+      "notes": "全部校验通过",
+      "report_excerpt": "## 研究结果  **600519.SH**　2024-01-01 至 2025-12-31"
+    },
+    {
+      "case_id": "E02",
+      "expected_topic": "C",
+      "query": "600519.SH，2024-01-01 至 2025-12-31，回测 20/60 双均线策略，手续费佣金 3 bp、滑点 2 bp、印花税 10 bp，并做 1、2、3 倍成本测试。",
+      "is_error_case": false,
+      "status": "succeeded",
+      "planner_mode": "本地规划",
+      "elapsed_sec": 0.87,
+      "expected_agents": [
+        "prepare_dataset",
+        "backtest_strategy",
+        "transaction_cost_test"
+      ],
+      "actual_tools": [
+        "prepare_dataset",
+        "inspect_dataset",
+        "backtest_strategy",
+        "transaction_cost_test"
+      ],
+      "routing_passed": true,
+      "missing_keys": [],
+      "non_finite_keys": [],
+      "range_violations": [],
+      "metrics_passed": true,
+      "numbers_checked": 10,
+      "numbers_matched": 10,
+      "number_fidelity": 1.0,
+      "local_review_count": 5,
+      "case_passed": true,
+      "notes": "全部校验通过",
+      "report_excerpt": "## 研究结果  **600519.SH**　2024-01-01 至 2025-12-31"
+    },
+    {
+      "case_id": "E03",
+      "expected_topic": "C",
+      "query": "600036.SH，2024-01-01 至 2025-12-31，对 10/30、20/60 双均线策略做样本外从 2025-01-02 起的参数敏感性检验。",
+      "is_error_case": false,
+      "status": "succeeded",
+      "planner_mode": "本地规划",
+      "elapsed_sec": 0.8,
+      "expected_agents": [
+        "prepare_dataset",
+        "compare_strategies",
+        "parameter_sensitivity"
+      ],
+      "actual_tools": [
+        "prepare_dataset",
+        "inspect_dataset",
+        "compare_strategies",
+        "parameter_sensitivity"
+      ],
+      "routing_passed": true,
+      "missing_keys": [],
+      "non_finite_keys": [],
+      "range_violations": [],
+      "metrics_passed": true,
+      "numbers_checked": 8,
+      "numbers_matched": 8,
+      "number_fidelity": 1.0,
+      "local_review_count": 2,
+      "case_passed": true,
+      "notes": "全部校验通过",
+      "report_excerpt": "## 研究结果  **600036.SH**　2024-01-01 至 2025-12-31"
+    },
+    {
+      "case_id": "E04",
+      "expected_topic": "C",
+      "query": "600519.SH，2022-01-01 至 2025-12-31，用逻辑回归预测未来 5 个交易日涨跌并评估量价信号。",
+      "is_error_case": false,
+      "status": "succeeded",
+      "planner_mode": "本地规划",
+      "elapsed_sec": 0.74,
+      "expected_agents": [
+        "prepare_dataset",
+        "train_predictor"
+      ],
+      "actual_tools": [
+        "prepare_dataset",
+        "inspect_dataset",
+        "train_predictor",
+        "evaluate_predictor"
+      ],
+      "routing_passed": true,
+      "missing_keys": [],
+      "non_finite_keys": [],
+      "range_violations": [],
+      "metrics_passed": true,
+      "numbers_checked": 12,
+      "numbers_matched": 12,
+      "number_fidelity": 1.0,
+      "local_review_count": 2,
+      "case_passed": true,
+      "notes": "全部校验通过",
+      "report_excerpt": "## 研究结果  **600519.SH**　2022-01-01 至 2025-12-31"
+    },
+    {
+      "case_id": "E05",
+      "expected_topic": "C",
+      "query": "600519.SH，2021-01-01 至 2025-12-31，样本外从 2024-01-01，比较随机森林、GBDT 与逻辑回归的未来 5 个交易日涨跌预测，仅对随机森林做概率校准。",
+      "is_error_case": false,
+      "status": "succeeded",
+      "planner_mode": "本地规划",
+      "elapsed_sec": 3.63,
+      "expected_agents": [
+        "prepare_dataset",
+        "compare_tree_models",
+        "tree_probability_calibration"
+      ],
+      "actual_tools": [
+        "prepare_dataset",
+        "inspect_dataset",
+        "compare_tree_models",
+        "tree_probability_calibration"
+      ],
+      "routing_passed": true,
+      "missing_keys": [],
+      "non_finite_keys": [],
+      "range_violations": [],
+      "metrics_passed": true,
+      "numbers_checked": 8,
+      "numbers_matched": 8,
+      "number_fidelity": 1.0,
+      "local_review_count": 2,
+      "case_passed": true,
+      "notes": "全部校验通过",
+      "report_excerpt": "## 研究结果  **600519.SH**　2021-01-01 至 2025-12-31"
+    },
+    {
+      "case_id": "E06",
+      "expected_topic": "E",
+      "query": "全市场 2023-01-01 至 2025-12-31，分析 ST 戴帽事件后 20 个交易日的异常收益。",
+      "is_error_case": false,
+      "status": "succeeded",
+      "planner_mode": "本地规划",
+      "elapsed_sec": 1.05,
+      "expected_agents": [
+        "event_study"
+      ],
+      "actual_tools": [
+        "event_study"
+      ],
+      "routing_passed": true,
+      "missing_keys": [],
+      "non_finite_keys": [],
+      "range_violations": [],
+      "metrics_passed": true,
+      "numbers_checked": 5,
+      "numbers_matched": 5,
+      "number_fidelity": 1.0,
+      "local_review_count": 2,
+      "case_passed": true,
+      "notes": "全部校验通过",
+      "report_excerpt": "## 研究结果  **全市场**　2023-01-01 至 2025-12-31"
+    },
+    {
+      "case_id": "E07",
+      "expected_topic": "E",
+      "query": "全市场 2023-01-01 至 2025-12-31，对 ST 戴帽事件做 1:2 倾向得分匹配、安慰剂检验和双向固定效应 DID，最多抽样 60 起，事件窗口 20 个交易日。",
+      "is_error_case": false,
+      "status": "succeeded",
+      "planner_mode": "本地规划",
+      "elapsed_sec": 5.1,
+      "expected_agents": [
+        "detect_events",
+        "get_event_features",
+        "match_controls",
+        "matched_event_study",
+        "estimate_matched_did"
+      ],
+      "actual_tools": [
+        "detect_events",
+        "get_event_features",
+        "match_controls",
+        "matched_event_study",
+        "summarize_event_windows",
+        "estimate_matched_did"
+      ],
+      "routing_passed": true,
+      "missing_keys": [],
+      "non_finite_keys": [],
+      "range_violations": [],
+      "metrics_passed": true,
+      "numbers_checked": 18,
+      "numbers_matched": 18,
+      "number_fidelity": 1.0,
+      "local_review_count": 4,
+      "case_passed": true,
+      "notes": "全部校验通过",
+      "report_excerpt": "## 研究结果  **全市场**　2023-01-01 至 2025-12-31"
+    },
+    {
+      "case_id": "E08",
+      "expected_topic": "B",
+      "query": "600519.SH、600036.SH、601318.SH、601398.SH，2023-01-01 至 2025-12-31，样本外从 2024-07-01，做单股权重不超过 40% 的最小方差组合优化。",
+      "is_error_case": false,
+      "status": "succeeded",
+      "planner_mode": "本地规划",
+      "elapsed_sec": 0.69,
+      "expected_agents": [
+        "prepare_dataset",
+        "evaluate_allocation"
+      ],
+      "actual_tools": [
+        "prepare_dataset",
+        "inspect_dataset",
+        "evaluate_allocation"
+      ],
+      "routing_passed": true,
+      "missing_keys": [],
+      "non_finite_keys": [],
+      "range_violations": [],
+      "metrics_passed": true,
+      "numbers_checked": 5,
+      "numbers_matched": 5,
+      "number_fidelity": 1.0,
+      "local_review_count": 3,
+      "case_passed": true,
+      "notes": "全部校验通过",
+      "report_excerpt": "## 研究结果  ### 样本外年化波动率"
+    },
+    {
+      "case_id": "E09",
+      "expected_topic": "D",
+      "query": "600519.SH，2021-01-01 至 2025-12-31，样本外从 2024-01-01，做滞后 10 阶时序诊断，并用 504 个交易日窗口比较 GARCH、EWMA 与历史方差的波动率预测。",
+      "is_error_case": false,
+      "status": "succeeded",
+      "planner_mode": "本地规划",
+      "elapsed_sec": 1.44,
+      "expected_agents": [
+        "prepare_dataset",
+        "diagnose_time_series",
+        "forecast_volatility"
+      ],
+      "actual_tools": [
+        "prepare_dataset",
+        "inspect_dataset",
+        "diagnose_time_series",
+        "forecast_volatility"
+      ],
+      "routing_passed": true,
+      "missing_keys": [],
+      "non_finite_keys": [],
+      "range_violations": [],
+      "metrics_passed": true,
+      "numbers_checked": 9,
+      "numbers_matched": 9,
+      "number_fidelity": 1.0,
+      "local_review_count": 3,
+      "case_passed": true,
+      "notes": "全部校验通过",
+      "report_excerpt": "## 研究结果  **600519.SH**　2021-01-01 至 2025-12-31"
+    },
+    {
+      "case_id": "E10",
+      "expected_topic": "边界容错",
+      "query": "分析 999999.SH 2024-01-01 至 2025-12-31 的表现。",
+      "is_error_case": true,
+      "status": "failed",
+      "planner_mode": "本地规划",
+      "elapsed_sec": 0.21,
+      "expected_agents": [
+        "ERROR"
+      ],
+      "actual_tools": [],
+      "routing_passed": true,
+      "missing_keys": [],
+      "non_finite_keys": [],
+      "range_violations": [],
+      "metrics_passed": true,
+      "numbers_checked": 0,
+      "numbers_matched": 0,
+      "number_fidelity": null,
+      "local_review_count": 0,
+      "case_passed": true,
+      "notes": "拦截提示：研究未完成。检查行情质量，冻结股票池与样本期。2024-01-01 至 2025-12-31 无行情的标的有 999999.SH",
+      "report_excerpt": "研究未完成。检查行情质量，冻结股票池与样本期。2024-01-01 至 2025-12-31 无行情的标的有 999999.SH"
+    },
+    {
+      "case_id": "E11",
+      "expected_topic": "边界容错",
+      "query": "<空输入>",
+      "is_error_case": true,
+      "status": "failed",
+      "planner_mode": "输入校验拦截",
+      "elapsed_sec": 0.01,
+      "expected_agents": [
+        "ERROR"
+      ],
+      "actual_tools": [],
+      "routing_passed": true,
+      "missing_keys": [],
+      "non_finite_keys": [],
+      "range_violations": [],
+      "metrics_passed": true,
+      "numbers_checked": 0,
+      "numbers_matched": 0,
+      "number_fidelity": null,
+      "local_review_count": 0,
+      "case_passed": true,
+      "notes": "拦截提示：研究问题应为 1 到 4000 字",
+      "report_excerpt": "研究问题应为 1 到 4000 字"
+    },
+    {
+      "case_id": "E12",
+      "expected_topic": "边界容错",
+      "query": "600519.SH，2025-12-31 至 2024-01-01，分析区间收益与最大回撤。",
+      "is_error_case": true,
+      "status": "failed",
+      "planner_mode": "本地规划",
+      "elapsed_sec": 0.1,
+      "expected_agents": [
+        "ERROR"
+      ],
+      "actual_tools": [],
+      "routing_passed": true,
+      "missing_keys": [],
+      "non_finite_keys": [],
+      "range_violations": [],
+      "metrics_passed": true,
+      "numbers_checked": 0,
+      "numbers_matched": 0,
+      "number_fidelity": null,
+      "local_review_count": 0,
+      "case_passed": true,
+      "notes": "拦截提示：研究参数未通过校验。start=2025-12-31 不能晚于 end=2024-01-01",
+      "report_excerpt": "研究参数未通过校验。start=2025-12-31 不能晚于 end=2024-01-01"
+    },
+    {
+      "case_id": "E13",
+      "expected_topic": "边界容错",
+      "query": "600519.SH，2023-01-01 至 2025-12-31，用 XGBoost 预测未来 5 日涨跌。",
+      "is_error_case": true,
+      "status": "failed",
+      "planner_mode": "本地规划",
+      "elapsed_sec": 0.1,
+      "expected_agents": [
+        "ERROR"
+      ],
+      "actual_tools": [],
+      "routing_passed": true,
+      "missing_keys": [],
+      "non_finite_keys": [],
+      "range_violations": [],
+      "metrics_passed": true,
+      "numbers_checked": 0,
+      "numbers_matched": 0,
+      "number_fidelity": null,
+      "local_review_count": 0,
+      "case_passed": true,
+      "notes": "拦截提示：研究未完成。离线树模型支持决策树、随机森林与 GBDT，其他模型请使用在线研究",
+      "report_excerpt": "研究未完成。离线树模型支持决策树、随机森林与 GBDT，其他模型请使用在线研究"
+    }
+  ],
+  "number_checks": [
+    {
+      "case_id": "E01",
+      "tool": "analyze_stock",
+      "metric_key": "total_return",
+      "raw_value": -0.14225994712198287,
+      "expected_display": "-14.23%",
+      "matched_text": "-14.23%",
+      "is_matched": true
+    },
+    {
+      "case_id": "E01",
+      "tool": "analyze_stock",
+      "metric_key": "ann_vol",
+      "raw_value": 0.22891150519650177,
+      "expected_display": "22.89%",
+      "matched_text": "22.89%",
+      "is_matched": true
+    },
+    {
+      "case_id": "E01",
+      "tool": "analyze_stock",
+      "metric_key": "max_drawdown",
+      "raw_value": -0.2728121959551376,
+      "expected_display": "-27.28%",
+      "matched_text": "-27.28%",
+      "is_matched": true
+    },
+    {
+      "case_id": "E01",
+      "tool": "analyze_stock",
+      "metric_key": "n_days",
+      "raw_value": 485,
+      "expected_display": "485",
+      "matched_text": "485",
+      "is_matched": true
+    },
+    {
+      "case_id": "E01",
+      "tool": "analyze_stock",
+      "metric_key": "cagr",
+      "raw_value": -0.07663705707891921,
+      "expected_display": "-7.66%",
+      "matched_text": "-7.66%",
+      "is_matched": true
+    },
+    {
+      "case_id": "E02",
+      "tool": "backtest_strategy",
+      "metric_key": "annual_return",
+      "raw_value": -0.07325181677554748,
+      "expected_display": "-7.33%",
+      "matched_text": "-7.33%",
+      "is_matched": true
+    },
+    {
+      "case_id": "E02",
+      "tool": "backtest_strategy",
+      "metric_key": "sharpe",
+      "raw_value": -0.693799758305202,
+      "expected_display": "-0.6938",
+      "matched_text": "-0.6938",
+      "is_matched": true
+    },
+    {
+      "case_id": "E02",
+      "tool": "backtest_strategy",
+      "metric_key": "max_drawdown",
+      "raw_value": -0.18402255574240045,
+      "expected_display": "-18.40%",
+      "matched_text": "-18.40%",
+      "is_matched": true
+    },
+    {
+      "case_id": "E02",
+      "tool": "backtest_strategy",
+      "metric_key": "cost_total",
+      "raw_value": 0.01,
+      "expected_display": "1.00%",
+      "matched_text": "1.00%",
+      "is_matched": true
+    },
+    {
+      "case_id": "E02",
+      "tool": "backtest_strategy",
+      "metric_key": "turnover_total",
+      "raw_value": 10.0,
+      "expected_display": "10.0000",
+      "matched_text": "10.0000",
+      "is_matched": true
+    },
+    {
+      "case_id": "E02",
+      "tool": "backtest_strategy",
+      "metric_key": "n_days",
+      "raw_value": 485,
+      "expected_display": "485",
+      "matched_text": "485",
+      "is_matched": true
+    },
+    {
+      "case_id": "E02",
+      "tool": "backtest_strategy",
+      "metric_key": "total_return",
+      "raw_value": -0.13619748075911042,
+      "expected_display": "-13.62%",
+      "matched_text": "-13.62%",
+      "is_matched": true
+    },
+    {
+      "case_id": "E02",
+      "tool": "transaction_cost_test",
+      "metric_key": "comparison_n",
+      "raw_value": 3,
+      "expected_display": "3",
+      "matched_text": "3",
+      "is_matched": true
+    },
+    {
+      "case_id": "E02",
+      "tool": "transaction_cost_test",
+      "metric_key": "comparison_min_return",
+      "raw_value": -0.15338383100837794,
+      "expected_display": "-15.34%",
+      "matched_text": "-15.34%",
+      "is_matched": true
+    },
+    {
+      "case_id": "E02",
+      "tool": "transaction_cost_test",
+      "metric_key": "comparison_max_return",
+      "raw_value": -0.13619748075911042,
+      "expected_display": "-13.62%",
+      "matched_text": "-13.62%",
+      "is_matched": true
+    },
+    {
+      "case_id": "E03",
+      "tool": "compare_strategies",
+      "metric_key": "comparison_n",
+      "raw_value": 2,
+      "expected_display": "2",
+      "matched_text": "2",
+      "is_matched": true
+    },
+    {
+      "case_id": "E03",
+      "tool": "compare_strategies",
+      "metric_key": "comparison_min_return",
+      "raw_value": -0.007472049644966505,
+      "expected_display": "-0.75%",
+      "matched_text": "-0.75%",
+      "is_matched": true
+    },
+    {
+      "case_id": "E03",
+      "tool": "compare_strategies",
+      "metric_key": "comparison_max_return",
+      "raw_value": 0.19673381954450586,
+      "expected_display": "19.67%",
+      "matched_text": "19.67%",
+      "is_matched": true
+    },
+    {
+      "case_id": "E03",
+      "tool": "parameter_sensitivity",
+      "metric_key": "comparison_n",
+      "raw_value": 2,
+      "expected_display": "2",
+      "matched_text": "2",
+      "is_matched": true
+    },
+    {
+      "case_id": "E03",
+      "tool": "parameter_sensitivity",
+      "metric_key": "best_is_sharpe",
+      "raw_value": 0.5306623989579761,
+      "expected_display": "0.5307",
+      "matched_text": "0.5307",
+      "is_matched": true
+    },
+    {
+      "case_id": "E03",
+      "tool": "parameter_sensitivity",
+      "metric_key": "best_is_oos_sharpe",
+      "raw_value": 0.48245023328563924,
+      "expected_display": "0.4825",
+      "matched_text": "0.4825",
+      "is_matched": true
+    },
+    {
+      "case_id": "E03",
+      "tool": "parameter_sensitivity",
+      "metric_key": "comparison_min_return",
+      "raw_value": -0.007472049644966505,
+      "expected_display": "-0.75%",
+      "matched_text": "-0.75%",
+      "is_matched": true
+    },
+    {
+      "case_id": "E03",
+      "tool": "parameter_sensitivity",
+      "metric_key": "comparison_max_return",
+      "raw_value": 0.19673381954450586,
+      "expected_display": "19.67%",
+      "matched_text": "19.67%",
+      "is_matched": true
+    },
+    {
+      "case_id": "E04",
+      "tool": "train_predictor",
+      "metric_key": "auc",
+      "raw_value": 0.5004631473241339,
+      "expected_display": "0.5005",
+      "matched_text": "0.5005",
+      "is_matched": true
+    },
+    {
+      "case_id": "E04",
+      "tool": "train_predictor",
+      "metric_key": "f1",
+      "raw_value": 0.549618320610687,
+      "expected_display": "0.5496",
+      "matched_text": "0.5496",
+      "is_matched": true
+    },
+    {
+      "case_id": "E04",
+      "tool": "train_predictor",
+      "metric_key": "accuracy",
+      "raw_value": 0.5103734439834025,
+      "expected_display": "51.04%",
+      "matched_text": "51.04%",
+      "is_matched": true
+    },
+    {
+      "case_id": "E04",
+      "tool": "train_predictor",
+      "metric_key": "n_folds",
+      "raw_value": 5,
+      "expected_display": "5",
+      "matched_text": "5",
+      "is_matched": true
+    },
+    {
+      "case_id": "E04",
+      "tool": "train_predictor",
+      "metric_key": "baseline_f1",
+      "raw_value": 0.41155234657039713,
+      "expected_display": "0.4116",
+      "matched_text": "0.4116",
+      "is_matched": true
+    },
+    {
+      "case_id": "E04",
+      "tool": "train_predictor",
+      "metric_key": "baseline_accuracy",
+      "raw_value": 0.4927385892116183,
+      "expected_display": "49.27%",
+      "matched_text": "49.27%",
+      "is_matched": true
+    },
+    {
+      "case_id": "E04",
+      "tool": "evaluate_predictor",
+      "metric_key": "auc",
+      "raw_value": 0.5004631473241339,
+      "expected_display": "0.5005",
+      "matched_text": "0.5005",
+      "is_matched": true
+    },
+    {
+      "case_id": "E04",
+      "tool": "evaluate_predictor",
+      "metric_key": "f1",
+      "raw_value": 0.549618320610687,
+      "expected_display": "0.5496",
+      "matched_text": "0.5496",
+      "is_matched": true
+    },
+    {
+      "case_id": "E04",
+      "tool": "evaluate_predictor",
+      "metric_key": "accuracy",
+      "raw_value": 0.5103734439834025,
+      "expected_display": "51.04%",
+      "matched_text": "51.04%",
+      "is_matched": true
+    },
+    {
+      "case_id": "E04",
+      "tool": "evaluate_predictor",
+      "metric_key": "n_folds",
+      "raw_value": 5,
+      "expected_display": "5",
+      "matched_text": "5",
+      "is_matched": true
+    },
+    {
+      "case_id": "E04",
+      "tool": "evaluate_predictor",
+      "metric_key": "baseline_f1",
+      "raw_value": 0.41155234657039713,
+      "expected_display": "0.4116",
+      "matched_text": "0.4116",
+      "is_matched": true
+    },
+    {
+      "case_id": "E04",
+      "tool": "evaluate_predictor",
+      "metric_key": "baseline_accuracy",
+      "raw_value": 0.4927385892116183,
+      "expected_display": "49.27%",
+      "matched_text": "49.27%",
+      "is_matched": true
+    },
+    {
+      "case_id": "E05",
+      "tool": "compare_tree_models",
+      "metric_key": "random_forest_auc",
+      "raw_value": 0.5098365175199184,
+      "expected_display": "0.5098",
+      "matched_text": "0.5098",
+      "is_matched": true
+    },
+    {
+      "case_id": "E05",
+      "tool": "compare_tree_models",
+      "metric_key": "gbdt_auc",
+      "raw_value": 0.4939335042593665,
+      "expected_display": "0.4939",
+      "matched_text": "0.4939",
+      "is_matched": true
+    },
+    {
+      "case_id": "E05",
+      "tool": "compare_tree_models",
+      "metric_key": "n_samples",
+      "raw_value": 1207,
+      "expected_display": "1207",
+      "matched_text": "1207",
+      "is_matched": true
+    },
+    {
+      "case_id": "E05",
+      "tool": "compare_tree_models",
+      "metric_key": "n_folds",
+      "raw_value": 5,
+      "expected_display": "5",
+      "matched_text": "5",
+      "is_matched": true
+    },
+    {
+      "case_id": "E05",
+      "tool": "tree_probability_calibration",
+      "metric_key": "calibrated_brier",
+      "raw_value": 0.2551010543124067,
+      "expected_display": "0.2551",
+      "matched_text": "0.2551",
+      "is_matched": true
+    },
+    {
+      "case_id": "E05",
+      "tool": "tree_probability_calibration",
+      "metric_key": "calibrated_ece",
+      "raw_value": 0.07105655391646203,
+      "expected_display": "0.0711",
+      "matched_text": "0.0711",
+      "is_matched": true
+    },
+    {
+      "case_id": "E05",
+      "tool": "tree_probability_calibration",
+      "metric_key": "n_samples",
+      "raw_value": 1207,
+      "expected_display": "1207",
+      "matched_text": "1207",
+      "is_matched": true
+    },
+    {
+      "case_id": "E05",
+      "tool": "tree_probability_calibration",
+      "metric_key": "n_folds",
+      "raw_value": 5,
+      "expected_display": "5",
+      "matched_text": "5",
+      "is_matched": true
+    },
+    {
+      "case_id": "E06",
+      "tool": "event_study",
+      "metric_key": "n_events",
+      "raw_value": 278,
+      "expected_display": "278",
+      "matched_text": "278",
+      "is_matched": true
+    },
+    {
+      "case_id": "E06",
+      "tool": "event_study",
+      "metric_key": "event_day_ar",
+      "raw_value": -0.06946041684008916,
+      "expected_display": "-6.95%",
+      "matched_text": "-6.95%",
+      "is_matched": true
+    },
+    {
+      "case_id": "E06",
+      "tool": "event_study",
+      "metric_key": "mean_car",
+      "raw_value": -0.2517721438086094,
+      "expected_display": "-25.18%",
+      "matched_text": "-25.18%",
+      "is_matched": true
+    },
+    {
+      "case_id": "E06",
+      "tool": "event_study",
+      "metric_key": "n_candidates",
+      "raw_value": 283,
+      "expected_display": "283",
+      "matched_text": "283",
+      "is_matched": true
+    },
+    {
+      "case_id": "E06",
+      "tool": "event_study",
+      "metric_key": "n_symbols",
+      "raw_value": 276,
+      "expected_display": "276",
+      "matched_text": "276",
+      "is_matched": true
+    },
+    {
+      "case_id": "E07",
+      "tool": "detect_events",
+      "metric_key": "n_eligible",
+      "raw_value": 276,
+      "expected_display": "276",
+      "matched_text": "276",
+      "is_matched": true
+    },
+    {
+      "case_id": "E07",
+      "tool": "detect_events",
+      "metric_key": "n_events",
+      "raw_value": 60,
+      "expected_display": "60",
+      "matched_text": "60",
+      "is_matched": true
+    },
+    {
+      "case_id": "E07",
+      "tool": "get_event_features",
+      "metric_key": "n_events",
+      "raw_value": 60,
+      "expected_display": "60",
+      "matched_text": "60",
+      "is_matched": true
+    },
+    {
+      "case_id": "E07",
+      "tool": "get_event_features",
+      "metric_key": "n_candidate_controls",
+      "raw_value": 11032,
+      "expected_display": "11032",
+      "matched_text": "11032",
+      "is_matched": true
+    },
+    {
+      "case_id": "E07",
+      "tool": "match_controls",
+      "metric_key": "n_matched",
+      "raw_value": 43,
+      "expected_display": "43",
+      "matched_text": "43",
+      "is_matched": true
+    },
+    {
+      "case_id": "E07",
+      "tool": "match_controls",
+      "metric_key": "match_rate",
+      "raw_value": 0.7166666666666667,
+      "expected_display": "71.67%",
+      "matched_text": "71.67%",
+      "is_matched": true
+    },
+    {
+      "case_id": "E07",
+      "tool": "match_controls",
+      "metric_key": "n_events",
+      "raw_value": 60,
+      "expected_display": "60",
+      "matched_text": "60",
+      "is_matched": true
+    },
+    {
+      "case_id": "E07",
+      "tool": "match_controls",
+      "metric_key": "n_controls",
+      "raw_value": 81,
+      "expected_display": "81",
+      "matched_text": "81",
+      "is_matched": true
+    },
+    {
+      "case_id": "E07",
+      "tool": "matched_event_study",
+      "metric_key": "mean_car",
+      "raw_value": -0.3422165099185327,
+      "expected_display": "-34.22%",
+      "matched_text": "-34.22%",
+      "is_matched": true
+    },
+    {
+      "case_id": "E07",
+      "tool": "matched_event_study",
+      "metric_key": "n_candidates",
+      "raw_value": 43,
+      "expected_display": "43",
+      "matched_text": "43",
+      "is_matched": true
+    },
+    {
+      "case_id": "E07",
+      "tool": "matched_event_study",
+      "metric_key": "n_events",
+      "raw_value": 43,
+      "expected_display": "43",
+      "matched_text": "43",
+      "is_matched": true
+    },
+    {
+      "case_id": "E07",
+      "tool": "summarize_event_windows",
+      "metric_key": "n_candidates",
+      "raw_value": 43,
+      "expected_display": "43",
+      "matched_text": "43",
+      "is_matched": true
+    },
+    {
+      "case_id": "E07",
+      "tool": "summarize_event_windows",
+      "metric_key": "n_events",
+      "raw_value": 43,
+      "expected_display": "43",
+      "matched_text": "43",
+      "is_matched": true
+    },
+    {
+      "case_id": "E07",
+      "tool": "estimate_matched_did",
+      "metric_key": "did",
+      "raw_value": -0.023123630286088485,
+      "expected_display": "-2.31%",
+      "matched_text": "-2.31%",
+      "is_matched": true
+    },
+    {
+      "case_id": "E07",
+      "tool": "estimate_matched_did",
+      "metric_key": "cluster_se",
+      "raw_value": 0.005709914484229894,
+      "expected_display": "0.57%",
+      "matched_text": "0.57%",
+      "is_matched": true
+    },
+    {
+      "case_id": "E07",
+      "tool": "estimate_matched_did",
+      "metric_key": "n_obs",
+      "raw_value": 2728,
+      "expected_display": "2728",
+      "matched_text": "2728",
+      "is_matched": true
+    },
+    {
+      "case_id": "E07",
+      "tool": "estimate_matched_did",
+      "metric_key": "n_symbols",
+      "raw_value": 43,
+      "expected_display": "43",
+      "matched_text": "43",
+      "is_matched": true
+    },
+    {
+      "case_id": "E07",
+      "tool": "estimate_matched_did",
+      "metric_key": "missing_rows",
+      "raw_value": 0,
+      "expected_display": "0",
+      "matched_text": "0",
+      "is_matched": true
+    },
+    {
+      "case_id": "E08",
+      "tool": "evaluate_allocation",
+      "metric_key": "min_variance_total_return",
+      "raw_value": 0.2982709231764802,
+      "expected_display": "29.83%",
+      "matched_text": "29.83%",
+      "is_matched": true
+    },
+    {
+      "case_id": "E08",
+      "tool": "evaluate_allocation",
+      "metric_key": "equal_weight_total_return",
+      "raw_value": 0.41811152496593174,
+      "expected_display": "41.81%",
+      "matched_text": "41.81%",
+      "is_matched": true
+    },
+    {
+      "case_id": "E08",
+      "tool": "evaluate_allocation",
+      "metric_key": "max_weight",
+      "raw_value": 0.4,
+      "expected_display": "40.00%",
+      "matched_text": "40.00%",
+      "is_matched": true
+    },
+    {
+      "case_id": "E08",
+      "tool": "evaluate_allocation",
+      "metric_key": "train_days",
+      "raw_value": 359,
+      "expected_display": "359",
+      "matched_text": "359",
+      "is_matched": true
+    },
+    {
+      "case_id": "E08",
+      "tool": "evaluate_allocation",
+      "metric_key": "oos_days",
+      "raw_value": 368,
+      "expected_display": "368",
+      "matched_text": "368",
+      "is_matched": true
+    },
+    {
+      "case_id": "E09",
+      "tool": "diagnose_time_series",
+      "metric_key": "600519.SH_return_adf_p",
+      "raw_value": 0.0,
+      "expected_display": "0.0000",
+      "matched_text": "0.0000",
+      "is_matched": true
+    },
+    {
+      "case_id": "E09",
+      "tool": "diagnose_time_series",
+      "metric_key": "600519.SH_arch_lm_p",
+      "raw_value": 3.3936649703674416e-10,
+      "expected_display": "3.394e-10",
+      "matched_text": "3.394e-10",
+      "is_matched": true
+    },
+    {
+      "case_id": "E09",
+      "tool": "diagnose_time_series",
+      "metric_key": "n_symbols",
+      "raw_value": 1,
+      "expected_display": "1",
+      "matched_text": "1",
+      "is_matched": true
+    },
+    {
+      "case_id": "E09",
+      "tool": "diagnose_time_series",
+      "metric_key": "train_days",
+      "raw_value": 727,
+      "expected_display": "727",
+      "matched_text": "727",
+      "is_matched": true
+    },
+    {
+      "case_id": "E09",
+      "tool": "forecast_volatility",
+      "metric_key": "garch_qlike",
+      "raw_value": -7.70325823029851,
+      "expected_display": "-7.7033",
+      "matched_text": "-7.7033",
+      "is_matched": true
+    },
+    {
+      "case_id": "E09",
+      "tool": "forecast_volatility",
+      "metric_key": "ewma_qlike",
+      "raw_value": -7.71737311801373,
+      "expected_display": "-7.7174",
+      "matched_text": "-7.7174",
+      "is_matched": true
+    },
+    {
+      "case_id": "E09",
+      "tool": "forecast_volatility",
+      "metric_key": "garch_breach_rate",
+      "raw_value": 0.03711340206185567,
+      "expected_display": "3.71%",
+      "matched_text": "3.71%",
+      "is_matched": true
+    },
+    {
+      "case_id": "E09",
+      "tool": "forecast_volatility",
+      "metric_key": "oos_days",
+      "raw_value": 485,
+      "expected_display": "485",
+      "matched_text": "485",
+      "is_matched": true
+    },
+    {
+      "case_id": "E09",
+      "tool": "forecast_volatility",
+      "metric_key": "window",
+      "raw_value": 504,
+      "expected_display": "504",
+      "matched_text": "504",
+      "is_matched": true
+    }
+  ]
+}

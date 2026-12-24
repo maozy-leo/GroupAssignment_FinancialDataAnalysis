@@ -40,7 +40,16 @@ python -m pip install -r requirements.txt
 RESEARCH_OFFLINE=1 python -m data_center.app
 ```
 
-启动后打开[市场总览](http://127.0.0.1:8050/)查看行业热力图，或进入[智能研究](http://127.0.0.1:8050/?view=research)运行回测。[项目报告](Final_Project/项目报告.md)第六章记录了 13 条离线用例和 80 项数字核验，复现方法见[评估与复现](Final_Project/README.md#评估与复现)。
+启动后打开[市场总览](http://127.0.0.1:8050/)查看行业热力图，或进入[智能研究](http://127.0.0.1:8050/?view=research)运行回测。
+
+### 评估与复现
+
+| 评估方式 | 用例 | 结果 |
+|---|---|---|
+| 离线自动化测试 | [13 条用例](Final_Project/eval/eval_cases.csv) · [评估脚本](Final_Project/eval/run_eval.py) | [13 条全部通过](Final_Project/eval/eval_report.md) · [80 项数字核验一致](Final_Project/eval/number_check.md) |
+| Dash 与 Codex 实测 | [10 条用例与完整提问](Final_Project/eval/manual/eval_cases.csv) | [演示结果与复算示例](Final_Project/eval/manual/eval_report.md) |
+
+复现[项目报告](Final_Project/项目报告.md)第六章时，准备好行情库和 Python 环境后，在 `Final_Project/` 下运行 `python eval/run_eval.py`。无需启动看板或配置密钥。两组用例独立编号，详见[评估与复现说明](Final_Project/README.md#评估与复现)。
 
 ## 仓库结构
 
@@ -54,7 +63,8 @@ GroupAssignment_FinancialDataAnalysis/
 │   ├── orchestration/               # 多 Agent 编排
 │   ├── quant_lab_mcp/               # Codex 接口
 │   ├── demo/                        # 6 段操作录屏与 5 张看板截图
-│   ├── eval/                        # main 分支的 10 条实测用例与评估
+│   ├── eval/                        # 13 条自动化用例、评估脚本与核验结果
+│   │   └── manual/                  # 10 条 Dash 与 Codex 实测用例及报告
 │   ├── docs/                        # 工具清单、工具协议与数据协议
 │   ├── 项目报告.md
 │   └── README.md

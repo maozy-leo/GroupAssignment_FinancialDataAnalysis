@@ -90,7 +90,7 @@ PowerShell 会在当前终端保留离线设置。切换在线模式前，先停
 请回测贵州茅台（600519.SH）2024-01-01 至 2025-12-31 的 20/60 双均线策略，对比买入持有，并检验交易成本加倍的影响。
 ```
 
-[看这次操作](demo/offline-ma.mp4) · [其他输入示例](eval/eval_cases.csv)
+[看这次操作](demo/offline-ma.mp4) · [其他输入示例](eval/manual/eval_cases.csv)
 
 按 Ctrl + C 停止服务。若端口被占用，在启动命令末尾加 `--port 8051`，并把网址中的端口改为 `8051`。智能研究固定读取项目下的数据库，`--database` 另指定的库仅供行情浏览。
 
@@ -203,20 +203,34 @@ docker build -f execution/Dockerfile -t financial-research-worker:1 .
 
 ## 评估与复现
 
-[项目报告](项目报告.md)第六章和 `main` 分支的 `eval/` 目录记录了两轮不同的评估。查找用例时，请按对应版本的编号核对。
+仓库包含两套独立编号的用例。[项目报告](项目报告.md)第六章使用离线自动化测试，录屏和交互复算使用 Dash 与 Codex 实测。例如，茅台双均线回测在自动化测试中是 E02，在实测中是 E03。
 
 | 评估 | 覆盖范围 | 结果与明细 |
 |---|---|---|
-| 报告第六章 · 离线自动化测试 | 9 条研究用例、4 条异常输入，覆盖基线、C、E、B、D | [13 条用例全部通过](https://github.com/maozy-leo/GroupAssignment_FinancialDataAnalysis/blob/3d08a45b5277017b46aa5d2aafd896addf011627/Final_Project/eval/eval_report.md) · [80 项数字核验一致](https://github.com/maozy-leo/GroupAssignment_FinancialDataAnalysis/blob/3d08a45b5277017b46aa5d2aafd896addf011627/Final_Project/eval/number_check.md) |
-| 主分支 · Dash 与 Codex 实测 | 7 条正常任务、3 条无效输入，覆盖三种运行模式 | [10 条用例及完整提问](eval/eval_cases.csv) · [实测结果与复算示例](eval/eval_report.md) |
+| [13 条离线自动化用例](eval/eval_cases.csv) | 9 条研究任务覆盖基线及选题 C、E、B、D，另有 4 条异常输入 | [13 条全部通过](eval/eval_report.md) · [80 项数字核验一致](eval/number_check.md) · [原始结果](eval/eval_results.json) |
+| [10 条 Dash 与 Codex 实测用例](eval/manual/eval_cases.csv) | 7 条正常任务、3 条无效输入，覆盖在线、离线与 Codex MCP 三种模式 | [实测结果与复算示例](eval/manual/eval_report.md) · [操作录屏](#演示与截图) |
 
-**复现报告第六章**时，在 `Final_Project/` 下新建 `eval_offline/`，将评估版本 `3d08a45` 的 [run_eval.py](https://github.com/maozy-leo/GroupAssignment_FinancialDataAnalysis/blob/3d08a45b5277017b46aa5d2aafd896addf011627/Final_Project/eval/run_eval.py) 和 [eval_cases.csv](https://github.com/maozy-leo/GroupAssignment_FinancialDataAnalysis/blob/3d08a45b5277017b46aa5d2aafd896addf011627/Final_Project/eval/eval_cases.csv) 通过 GitHub 的 **Download raw file** 保存到该目录，保留原文件名。完成第 1 节的环境和数据库配置后，在 `Final_Project/` 下运行以下命令。
+### 运行 13 条自动化测试
+
+按第 1 节准备行情库并激活 Python 环境，在 `Final_Project/` 下运行[评估脚本](eval/run_eval.py)。脚本默认离线，直接调用本地 `ChatService`，无需启动 Dash、配置 API 密钥或运行 Docker。
 
 ```bash
-python eval_offline/run_eval.py
+python eval/run_eval.py
 ```
 
-脚本默认离线运行，每次重建 `runtime/eval_workspace/`，并在 `eval_offline/` 中生成 `eval_report.md`、`number_check.md` 和 `eval_results.json`。主分支 `eval/` 中的实测记录会保留。
+脚本逐条检查工具调用、必备指标和数值范围，并在生成的报告中查找工具结果对应的展示值。终端逐条显示通过情况和数字核验数量。全部通过时退出码为 `0`，用例失败时为 `1`。
+
+每次运行使用独立的临时会话，将最新结果写入 Git 忽略的 `runtime/eval/`。仓库中 `eval/` 下的原始记录保留，可与本次结果对照。
+
+| 本地结果文件 | 内容 |
+|---|---|
+| `runtime/eval/eval_report.md` | 用例通过率、工具调用、运行耗时和失败原因 |
+| `runtime/eval/number_check.md` | 各项指标的原始值、预期展示值和正文匹配结果 |
+| `runtime/eval/eval_results.json` | 逐条用例结果和数字核验记录，便于程序读取 |
+
+### 复核 10 条交互实测
+
+打开[实测用例表](eval/manual/eval_cases.csv)，按 `mode` 列选择在线、离线或 Codex MCP，将 `query` 列的问题提交到对应入口。按[实测报告](eval/manual/eval_report.md)核对结果表、数值和错误提示。这组用例需要分别操作看板和 Codex，不计入自动化测试的通过率。
 
 ## 目录结构
 
@@ -232,7 +246,8 @@ Final_Project/
 ├── quant_lab_mcp/      Codex 接口与附加依赖
 ├── runtime/            运行时生成的本地文件，Git 忽略
 ├── demo/               6 段操作录屏与 5 张 Dash 截图
-├── eval/               主分支的 10 条实测用例与复算记录
+├── eval/               13 条自动化用例、评估脚本与核验结果
+│   └── manual/         10 条 Dash 与 Codex 实测用例及报告
 ├── docs/               工具清单、工具协议、数据协议
 ├── research.py         命令行入口
 ├── requirements.txt    看板及计算依赖
